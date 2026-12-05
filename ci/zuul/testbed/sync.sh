@@ -42,7 +42,11 @@ cp "$here/providers.yaml" "$config_dest/testbed/"
 # decrypts every secret a job names when it loads the configuration. So the copy leaves out zuul.d/secrets.yaml and
 # each file of zuul.d/ that defines or names a secret: such a file holds only jobs with secrets, and where they run
 # (deploy/zuul/job-secrets.md). The test bed's own jobs with a secret take their place, below.
+stripped_jobs=()
 while IFS= read -r file; do
+  while IFS= read -r job; do
+    stripped_jobs+=("$job")
+  done < <(awk '/^- job:$/ { in_job = 1; next } in_job && /^    name: / { print $2; in_job = 0 } /^[^ ]/ { in_job = 0 }' "$file")
   rm "$file"
 done < <(grep -rlE '^- secret:|^ +secrets:' "$config_dest/zuul.d" || true)
 # Credential-free trusted jobs that survive secret stripping (e.g. scratch.yaml, vm.yaml)
@@ -112,6 +116,10 @@ else
 fi
 mkdir -p "$dest/ci" "$dest/deploy/zuul/server/config" "$dest/deploy/zuul/executor" "$dest/scripts" "$dest/.github/workflows"
 cp -R "$root/ci/zuul" "$dest/ci/zuul"
+# Drop project.yaml references to trusted jobs whose secret-bearing definitions were stripped above (e.g. aid-gate-rehearsal).
+for job in "${stripped_jobs[@]}"; do
+  sed -i "/^ *- ${job}$/d" "$dest/ci/zuul/zuul.d/project.yaml"
+done
 mv "$pipelines.original" "$dest/ci/zuul/testbed/original-pipelines.yaml"
 cp "$root/deploy/zuul/server/config/zuul.conf" "$dest/deploy/zuul/server/config/"
 mkdir -p "$dest/deploy/zuul/server/launcher"

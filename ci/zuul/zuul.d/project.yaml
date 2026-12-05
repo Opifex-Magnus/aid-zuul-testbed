@@ -67,7 +67,6 @@
         # The install rehearsal (#2557): defined in kristofk/aid-zuul-config, final, because it holds the rehearsal
         # node's Tailscale key; the plan names it for a release alone.
         - aid-gate-start-rehearsal
-        - aid-gate-rehearsal
         - aid-gate-quarantine-swift
         - aid-gate-quarantine-node
     # The nightly (#1350): aid-zuul-config's periodic pipelines, one at 02:00 UTC and one at 03:00; the job's clock runs
