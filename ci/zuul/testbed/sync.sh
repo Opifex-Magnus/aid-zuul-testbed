@@ -45,12 +45,11 @@ cp "$here/providers.yaml" "$config_dest/testbed/"
 while IFS= read -r file; do
   rm "$file"
 done < <(grep -rlE '^- secret:|^ +secrets:' "$config_dest/zuul.d" || true)
-# The credential-free scratch maintenance job survives secret stripping. Its project
-# restriction must name the copied project, never a production project outside this tenant.
-if [ -f "$config_dest/zuul.d/scratch.yaml" ]; then
-  sed -i "s#allowed-projects: \[kristofk/AIDepartment\]#allowed-projects: [$testbed_repository]#" \
-    "$config_dest/zuul.d/scratch.yaml"
-fi
+# Credential-free trusted jobs that survive secret stripping (e.g. scratch.yaml, vm.yaml)
+# must restrict allowed-projects to the copied project, never a production project outside this tenant.
+while IFS= read -r file; do
+  sed -i "s#allowed-projects: \[kristofk/AIDepartment\]#allowed-projects: [$testbed_repository]#g" "$file"
+done < <(grep -rl 'allowed-projects: \[kristofk/AIDepartment\]' "$config_dest/zuul.d" || true)
 # What the test bed's token cannot do, as patch.py does for Zuul: report check runs (only a GitHub App can) and say
 # what permission a pull request's author has (the workflow's token is no collaborator). So the config copy's
 # pipelines report commit statuses instead, and start on any author's events. A check run carries a configuration
