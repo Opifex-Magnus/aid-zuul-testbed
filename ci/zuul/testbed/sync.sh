@@ -136,7 +136,7 @@ cp "$root/deploy/zuul/observability/observer.py" "$root/deploy/zuul/observabilit
 # post-run run the real download rule (ci/downloads.py). The test bed has no download store and no filler, so its copy
 # of the switch is off whatever main's is: closed, a job would refuse to start without the store (#2555).
 cp "$root/ci/bazel-job.py" "$root/ci/bazel-log-budget.json" "$root/ci/downloads.py" \
-  "$root/ci/downloads.json" "$dest/ci/"
+  "$root/ci/downloads.json" "$root/ci/farm-probe.json" "$root/ci/farm-probe.mjs" "$dest/ci/"
 python3 -c 'import json, sys; p = sys.argv[1]; c = json.load(open(p)); c["mode"] = "off"; open(p, "w").write(json.dumps(c, indent=2) + "\n")' \
   "$dest/ci/downloads.json"
 # A stand-in for each script a job of AID's names: the test bed's repository is public, and holds only what Zuul needs.
@@ -238,7 +238,7 @@ from() { # from <checkout> <repository> [<path>...]
   printf '%s at %s%s' "$2" "$(git -C "$1" rev-parse HEAD)" "$([ "$dirty" -eq 0 ] || echo ", with uncommitted changes")"
 }
 printf 'Copies of %s and %s, for the Zuul test bed (ci/zuul/README.md)%s.\n' \
-  "$(from "$root" "kristofk/AIDepartment ci/zuul" ci/zuul deploy/zuul ci/bazel-job.py ci/bazel-log-budget.json ci/downloads.py ci/downloads.json .bazelversion)" \
+  "$(from "$root" "kristofk/AIDepartment ci/zuul" ci/zuul deploy/zuul ci/bazel-job.py ci/bazel-log-budget.json ci/downloads.py ci/downloads.json ci/farm-probe.json ci/farm-probe.mjs .bazelversion)" \
   "$(from "$config" kristofk/aid-zuul-config)" \
   "$([ "${TESTBED_LOOP:-}" = 1 ] && echo ", its two-agent loop's run")" | tee "$dest/TESTBED" > "$config_dest/TESTBED"
 echo "copied into $dest and $config_dest: $(cat "$dest/TESTBED")"

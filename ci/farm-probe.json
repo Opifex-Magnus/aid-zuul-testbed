@@ -1,0 +1,9 @@
+{
+  "warm": "dev",
+  "cold": "dev/cold",
+  "bazelConfig": "remote",
+  "deadlineMs": 5000,
+  "credentialTimeoutMs": 60000,
+  "mainPipelines": ["post"],
+  "mainConfigs": ["ci-main", "zuul-post"]
+}
