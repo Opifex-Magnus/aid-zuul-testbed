@@ -23,7 +23,7 @@ other Zuul versions until this compatibility has been rechecked.
 | `aid-gate-pods` | `zuul-gate` | `aid-gate-pod-node` | `gate` | 3 CPUs, 6 GiB RAM, 16 GiB ephemeral storage |
 | `aid-post-pods` | `zuul-post` | `aid-post-pod-node` | `post` | 3 CPUs, 6 GiB RAM, 16 GiB ephemeral storage |
 
-The orchestrator installs each namespace's `PodTemplate/job-node` from clean merged main with
+The admin ([Who does what](../../deploy/thunderbox/build-farm.md#running-the-farm)) installs each namespace's `PodTemplate/job-node` from clean merged main with
 `deploy/zuul/apply-disposable.sh <node|gate-node|post-node> <checked-image>@sha256:<digest>`.
 The per-node `apply.sh <checked-image>@sha256:<digest>` commands delegate to this same installer.
 Applying a template starts no pod. The launcher reads that template for every launch; the provider's `spec: {}`
@@ -68,7 +68,7 @@ The replacement identities are `aid-k3s-check-pods` / `aid-check-pod-node`,
 Never attach the old labels as aliases, or keep an old canonical provider name for a different
 driver. Staging retains its static provider and label. Connections and PodTemplates do not change.
 
-Before switching a provider, the orchestrator must pause admission, drain its jobs/requests and
+Before switching a provider, the admin must pause admission, drain its jobs/requests and
 retire its static allocations through Zuul's coordination APIs with the static lifecycle. Confirm
 there is no executor/build owner and no static pod before retiring a node; a stopped controller,
 SQL final result or missing log alone is insufficient. Save exact request/node identities and
@@ -86,8 +86,11 @@ For this incident, inspect request `7999decf6f0d4eb79c75bbefd9c86f74` and static
 Audit check/gate for their corresponding retired providers (`aid-k3s`, `aid-k3s-gate`) and
 labels (`aid-node`, `aid-gate-node`) using the same ownership checks; no wildcard cleanup.
 
-Keep both companion PRs held until the orchestrator schedules the drain. Merge the trusted
-config first, verify the loaded layout and new base/post labels, then release the AID PR to gate:
+Keep both companion PRs held until the admin schedules the drain, after quieting the loop
+with the queue's `freeze` for this issue, allowing the companion PRs (`apps/queue/README.md`,
+"The freeze": `hold` on the other ready pull requests, what already runs in Zuul's pipelines, post and
+timer runs too, let finish). Merge the trusted config first (Kristóf merges in `aid-zuul-config`),
+verify the loaded layout and new base/post labels, then release the AID PR to gate:
 its `aid-gate-image` nodeset needs the new gate label. Do not admit old AID gate-image jobs
 between these merges. The check job can run while AID remains draft. Config's provider regression
 must pass against this AID checkout; the Compose fixtures use the new labels too. Apply any
@@ -97,7 +100,7 @@ After the switch and stale allocation retirement, recover the original missed pu
 [authenticated admin wrapper](../../deploy/zuul/admin-api.sh):
 
 ```sh
-kubectl -n zuul exec -i deploy/web -- sh -s orchestrator enqueue-ref \
+kubectl -n zuul exec -i deploy/web -- sh -s admin enqueue-ref \
   --tenant aid --pipeline post --project kristofk/AIDepartment --ref refs/heads/main \
   --oldrev f7e983839c473149fa83460109e469a7061ae545 \
   --newrev de08c4ec8b1b9aaf2607750efa617493912ecb8e < deploy/zuul/admin-api.sh
@@ -128,7 +131,7 @@ gate/post retain main's 25m idle CPU requests. This rollout adds no slot or memo
 
 ## Coordinated rollout
 
-The orchestrator applies shared infrastructure **only from clean commits already merged into each repository's
+The admin applies shared infrastructure **only from clean commits already merged into each repository's
 main**, following [`deploy/thunderbox/zuul.md`](../../deploy/thunderbox/zuul.md). Before merge, use an isolated lab;
 this PR is not authorization to apply to live check, gate, post or dev workers.
 
@@ -143,7 +146,7 @@ this PR is not authorization to apply to live check, gate, post or dev workers.
    Record the successful gate job/build URLs and fresh pod creation/deletion. After merge, record a successful
    post publication on a fresh post pod and its deletion on #1698. Preserve cancellation/quota proof too:
    an aborted job's pod disappears before a different UID is allocated; excess work queues in the single slot.
-4. Only the orchestrator applies this merged-main removal. Source deletion and `kubectl apply` do not prune
+4. Only the admin applies this merged-main removal. Source deletion and `kubectl apply` do not prune
    old live resources. With the static controllers already at zero and providers disposable, explicitly delete
    only the retired resources: `statefulset/node` and `service/node` in `zuul-nodes`, `statefulset/gate-node`
    and `service/gate-node` in `zuul-gate`, and `statefulset/post-node` and `service/post-node` in `zuul-post`.
@@ -152,7 +155,7 @@ this PR is not authorization to apply to live check, gate, post or dev workers.
    templates/quotas only from clean merged main with checked published digests; never apply placeholders.
 
 The removal PR carries `Closes #1698` as ordered. Record post/lifecycle evidence even if GitHub closes the issue
-on merge; merge alone does not prove successful post publication. The orchestrator owns any live recovery.
+on merge; merge alone does not prove successful post publication. The admin owns any live recovery.
 
 Rollback requires a reviewed, merged rollback commit restoring static resources and cleanup plus the matching
 trusted static providers. Pause/drain disposable jobs and wait for their pods to disappear before restoring a

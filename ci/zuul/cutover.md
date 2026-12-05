@@ -1,5 +1,8 @@
 # Switching main to Zuul
 
+*#1355's completed record: the switch is done and #1355 is closed. Its steps below are history, not current jobs; a
+held cutover now stays draft after its approval until Kristóf releases it (`work-on-issue`, "Through the gate").*
+
 This is #1355's cutover, owned by the orchestrator. Prepare and review the changes as a **held draft**;
 only the orchestrator marks this PR ready or merges it after the prerequisites below are recorded.
 The builder must not change live protection, disable integrations, or retire runners while preparing it.
@@ -58,7 +61,7 @@ no checked-in workflow YAML and builds or tests no AID code.
 
 The shared AID `work-on-issue` and `review-pr` skills were updated during preparation: draft/check
 behavior comes from the repository docs, Zuul admission requires current-head approval and aid/check,
-and a held cutover stays draft until the orchestrator releases it. Both retain the other bot's review
+and a held cutover stays draft after its approval until Kristóf releases it. Both retain the other bot's review
 as independent verification. They live in AID, not this repository; no second copy is committed here.
 
 Historical decisions and the dated comparison capture are retained as evidence, including their original

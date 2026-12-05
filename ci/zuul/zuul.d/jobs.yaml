@@ -11,11 +11,15 @@
     abstract: true
     description: |
       Runs one Bazel command in the checkout: `bazel <bazel_startup_flags> <bazel_command> <bazel_flags> -- <bazel_targets>`.
+    # Every Bazel of the job takes its downloads from the CI download store (ci/downloads.py, #2555).
+    pre-run: ci/zuul/playbooks/downloads.yaml
     run: ci/zuul/playbooks/bazel.yaml
+    post-run: ci/zuul/playbooks/downloads-markers.yaml
     vars:
       bazel_command: test
       bazel_startup_flags: []
       bazel_flags: []
+      bazel_flags_without_downloads: []
       bazel_targets: ["//..."]
 
 - job:
@@ -24,7 +28,9 @@
     description: |
       Runs one script from the repository in the checkout: `<script> <script_args>`, where `script` is a path under
       ci/ or scripts/.
+    pre-run: ci/zuul/playbooks/downloads.yaml
     run: ci/zuul/playbooks/script.yaml
+    post-run: ci/zuul/playbooks/downloads-markers.yaml
     vars:
       script_args: []
 
@@ -71,7 +77,12 @@
     description: |
       Quarantine validation, CI/workflow policy, legacy capture, and affected Node suites through Bazel on the farm,
       with a pinned Node runtime, extraction, quarantine behavior and Bazel test caching. A failure of any check or selected suite fails aid/check (#1520).
-    timeout: 1800
+    # A guard against a hang, not a performance bound (docs/development.md, "The timing rule"). Its unit of work is one
+    # check's Bazel plan, which grows with the repository and the cache's state, not with an installation's data
+    # (#2472's audit of these job timeouts). About 10 minutes on the warm `dev` cache; the first check with ThunderBox
+    # down builds on the mini PC's cold cache `dev/cold` with one worker, which the boxes share: 1507 s alone, past
+    # 1800 s with a box's build beside it (#2854; ci/zuul/gate.md, "With ThunderBox down"). Zuul reports TIMED_OUT.
+    timeout: 3600
     vars:
       script: ci/zuul/cheap.mjs
       script_args: ["{{ zuul.branch }}"]
@@ -101,14 +112,11 @@
         - --config=zuul
         # Explicitly pin the node rc's existing minimal-output policy: image outputs stay on the farm.
         - --remote_download_minimal
-        # A disposable full-graph client otherwise retains downloaded blobs as well as
-        # extracted repositories/toolchains in its 11 GiB home (#1867).
-        - "--repository_cache="
+        # Extracted repositories stay out of its 11 GiB home (#1867). The repository cache is the job's download
+        # settings' (ci/downloads.py): the read-only store, or links to it, so no blob is copied into the home.
         - "--repo_contents_cache="
-        # Read immutable shared downloads without a duplicate writable blob archive.
-        - "--distdir={{ ansible_user_dir }}/zuul-shared-distdir"
-        # rules_oci asks for an uncached token before reading seeded blobs. A 429
-        # there may fall back to anonymous reads; unseeded/private blobs still fail.
+        # rules_oci asks for an uncached token before reading a pinned blob, which no registry answers a CI node:
+        # the blob comes from the repository cache by its digest (#2012).
         - --repo_env=OCI_GET_TOKEN_ALLOW_FAIL=1
         - "--remote_grpc_log={{ ansible_user_dir }}/zuul-bazel-diagnostics/remote-rpc.pb"
         # Compact logging streams deduplicated, zstd-compressed records instead of
@@ -118,6 +126,9 @@
         # Keep BEP emission independent of an unavailable remote uploader.
         - --nobuild_event_json_file_path_conversion
       bazel_targets: ["//..."]
+      # Only while the job has no download settings (ci/downloads.json `mode` off): no repository cache, which would
+      # keep a copy of each download in the home beside the extracted repositories (#1867).
+      bazel_flags_without_downloads: ["--repository_cache="]
 
 # One tenant-wide slot for complete scratch producer/consumer lifetimes and maintenance.
 # Trusted post/maintenance jobs must use this same name; see ../scratch-retention.md.
@@ -278,6 +289,21 @@
       script_args: ["{{ zuul.build }}", "{{ zuul.branch }}", image, clock]
 
 - job:
+    name: aid-gate-image-queue
+    parent: aid-gate
+    description: The image of queue, built and checked as its app workflow and post build and check it.
+    dependencies: [aid-gate-plan]
+    nodeset: aid-gate-image
+    semaphores:
+      - name: aid-scratch-registry
+        resources-first: true
+    post-run:
+      - name: ci/zuul/playbooks/scratch-cleanup.yaml
+        cleanup: true
+    vars:
+      script_args: ["{{ zuul.build }}", "{{ zuul.branch }}", image, queue]
+
+- job:
     name: aid-gate-image-cloudflare
     parent: aid-gate
     description: The image of cloudflare, built and checked as its app workflow and post build and check it.
@@ -351,6 +377,51 @@
         cleanup: true
     vars:
       script_args: ["{{ zuul.build }}", "{{ zuul.branch }}", image, hetzner]
+
+- job:
+    name: aid-gate-image-tailscale
+    parent: aid-gate
+    description: The image of tailscale, built and checked as its app workflow and post build and check it.
+    dependencies: [aid-gate-plan]
+    nodeset: aid-gate-image
+    semaphores:
+      - name: aid-scratch-registry
+        resources-first: true
+    post-run:
+      - name: ci/zuul/playbooks/scratch-cleanup.yaml
+        cleanup: true
+    vars:
+      script_args: ["{{ zuul.build }}", "{{ zuul.branch }}", image, tailscale]
+
+- job:
+    name: aid-gate-image-digitalocean
+    parent: aid-gate
+    description: The image of digitalocean, built and checked as its app workflow and post build and check it.
+    dependencies: [aid-gate-plan]
+    nodeset: aid-gate-image
+    semaphores:
+      - name: aid-scratch-registry
+        resources-first: true
+    post-run:
+      - name: ci/zuul/playbooks/scratch-cleanup.yaml
+        cleanup: true
+    vars:
+      script_args: ["{{ zuul.build }}", "{{ zuul.branch }}", image, digitalocean]
+
+- job:
+    name: aid-gate-image-thunderbox
+    parent: aid-gate
+    description: The image of thunderbox, built and checked as its app workflow and post build and check it.
+    dependencies: [aid-gate-plan]
+    nodeset: aid-gate-image
+    semaphores:
+      - name: aid-scratch-registry
+        resources-first: true
+    post-run:
+      - name: ci/zuul/playbooks/scratch-cleanup.yaml
+        cleanup: true
+    vars:
+      script_args: ["{{ zuul.build }}", "{{ zuul.branch }}", image, thunderbox]
 
 - job:
     name: aid-gate-image-kit
@@ -573,9 +644,18 @@
     name: aid-gate-staging
     parent: aid-gate
     description: |
-      AID's release folder built clean, and the compose stack staged and checked end to end
-      (deploy/test/staging/run.sh), as CI's `staging` job does for a pull request that changes VERSION.
-    dependencies: [aid-gate-plan]
+      The compose stack staged and checked end to end (deploy/test/staging/run.sh) for a pull request that changes
+      VERSION: from the release's candidate aid-gate-aid-images kept, the digests post publishes, or, while
+      ci/release-staging.json allows it, from a release folder built clean here.
+    # The staging VM reaches nothing of ThunderBox's, the download filler included, so its builds read the download
+    # store alone (ci/downloads.py, #2555). A new pin of the release folder or of an image it builds is filled by the
+    # job that builds the same thing on an image node: staging starts after those that run (soft: a job the plan
+    # leaves out holds nothing up). The images are run.sh's `apps` and `builtins`. aid-gate-aid-images also hands on the
+    # release's candidate, its artifact aid-release-candidate (#2595): the pre-run writes it for the step.
+    # And its VM's start (kristofk/aid-zuul-config's aid-gate-start-staging, #2695), which waits for the same jobs: the
+    # staging VM runs only in a release's gate, and Zuul's setup needs it running before this job begins.
+    dependencies: [aid-gate-plan, {name: aid-gate-aid-images, soft: true}, {name: aid-gate-image-template, soft: true}, {name: aid-gate-image-t3codebox, soft: true}, {name: aid-gate-image-preview, soft: true}, {name: aid-gate-image-changedetection, soft: true}, {name: aid-gate-start-staging, soft: true}]
+    pre-run: ci/zuul/playbooks/release-candidate.yaml
     nodeset: aid-staging
     vars:
       script_args: ["{{ zuul.build }}", "{{ zuul.branch }}", staging]
@@ -606,6 +686,8 @@
 # ci-nightly issue through aid-zuul-config's aid-nightly-report, which has the token this job never gets.
 - job:
     name: aid-nightly
+    # A deterministic home-volume eviction must not monopolize the single compute slot.
+    attempts: 1
     parent: aid-script
     # The simulator needs >=4 GiB. Use #1867's 6 GiB compute pod, never the
     # gate image slot. #1926 activated this pool before the nightly routing release.

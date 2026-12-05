@@ -163,8 +163,9 @@ GitLab has no Projects "Status" field: issue boards and their labels are the nea
   GitHub app (`apps/github/adapter/src/tools.mjs`), fixed to `api.github.com` by design (`apps/github/README.md`). A new
   forge is a new app, or a host setting on this one.
 - **The bots' accounts**: `Opifex-Magnus` and `Artifex-Prime` on GitHub, with tokens the boxes hold, and the
-  orchestrator's keychain items for Zuul's Apps (`zuul-github-app-key`, `zuul-github-webhook-token`,
-  `zuul-release-app-key`). Each needs its counterpart on the new forge.
+  keychain items for Zuul's Apps in the AID keychain of `personal-t3codebox`, the admin's box (the retired
+  orchestrator ran there): `zuul-github-app-key`, `zuul-github-webhook-token` and `zuul-release-app-key`. Each
+  needs its counterpart on the new forge.
 - **T3 Code's pull request tools** take a `host`; which forges they follow is T3 Code's question.
 
 ## Also GitHub's, outside Zuul

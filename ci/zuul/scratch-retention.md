@@ -1,7 +1,8 @@
 # Scratch registry retention (#1817)
 
 This is the AIDepartment half of the accepted design. It is **not a live rollout**.
-The orchestrator owns ThunderBox and trusted `aid-zuul-config`; neither is changed here.
+ThunderBox is the admin's ([Who does what](../../deploy/thunderbox/build-farm.md#running-the-farm)),
+and Kristóf merges trusted `aid-zuul-config`; neither is changed here.
 `CI_SCRATCH_LIFECYCLE=1` activates owned naming/journaling/deletion. Until coordinated
 activation, image naming and manifest retention retain their previous behavior. Gate
 image jobs nevertheless share the single job-wide `aid-scratch-registry` semaphore.
@@ -39,6 +40,14 @@ pods, calls the operator's fence hook, then deletes manifests. It propagates err
 Cleanup post-runs use the job's post-timeout and can be interrupted, so cleanup
 success cannot be the only interlock: trusted admission MUST recover before the next
 producer. Node loss may also prevent the cleanup post-run entirely.
+
+The candidates ([`publish.md`](publish.md), "Promotion") are the deliberate exception. Gate's `aid-images` copies
+a release change's checked images to `candidate/aid/<name>` (#2556), outside its attempt's repositories, so that its
+cleanup leaves them for `post` to promote minutes later; `post` removes them after its record
+(`release-candidate.mjs forget`). Gate's other image jobs copy theirs to `candidate/image/<name>` (#2593); each such
+copy removes that image's candidates older than `retention_days` of `ci/image-promotion.json`
+(`image-candidate.mjs keep`). Maintenance must not treat `candidate/*` as an orphaned private manifest. Losing one in a
+reset fails no gate: `post` then finds no candidate.
 
 ## Operator hook contract
 

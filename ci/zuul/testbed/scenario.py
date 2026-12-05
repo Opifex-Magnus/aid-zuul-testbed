@@ -491,6 +491,18 @@ def new_job_runs_speculatively(bed):
     expect(buildset["result"] == "SUCCESS", "check passed")
     expect(bed.commit_status(pull) == "success", "Zuul reported success on the pull request")
     expect(not bed.job_on_main("aid-testbed-hello"), "main still has no job aid-testbed-hello: it ran speculatively")
+    bed.comment(pull, "recheck")
+    buildset2, builds2 = bed.result(pull, "check", after=1)
+    expect(buildset2["result"] == "SUCCESS" and builds2.get("aid-testbed-hello") == "SUCCESS",
+           "bare recheck comment reran check on the same head, and passed")
+    bed.stays_out_of_gate(pull, "recheck triggers check only, never gate", seconds=10)
+
+
+def wait_for_rejection(bed, pull, diagnostic):
+    """Require Zuul's rejection, even if inherited warnings were reported first."""
+    return wait(f"Zuul's rejection on #{pull['number']}: {diagnostic}",
+                lambda: [body for body in bed.comments(pull)
+                         if diagnostic in " ".join(body.split())], 120)
 
 
 BASE_JOB = """\
@@ -506,10 +518,8 @@ def untrusted_base_job_is_refused(bed):
     pull = bed.open_pull_request("untrusted-base-job", {"ci/zuul/zuul.d/testbed-base.yaml": BASE_JOB},
                                  "A base job in AID's untrusted project")
     expect(bed.commit_status(pull, timeout=600) == "failure", "Zuul reported failure on the pull request")
-    comments = wait(f"Zuul's comment on #{pull['number']}", lambda: bed.comments(pull), 120)
-    # Zuul's own words for it (zuul/exceptions.py, BaseJobNotPermittedError).
-    expect(any("Base jobs may only be defined in config projects" in " ".join(body.split()) for body in comments),
-           f"its comment says why: {comments[-1][:300]!r}")
+    # A warning-only comment may arrive first; require the actual rejection (#1889).
+    wait_for_rejection(bed, pull, "Base jobs may only be defined in config projects")
 
 
 UNKNOWN_LABEL_JOB = """\
@@ -542,10 +552,7 @@ def unknown_label_is_refused(bed):
     }, "Unknown node label cannot fall back to Nodepool")
     expect(bed.commit_status(pull, timeout=600) == "failure", "unknown label fails check within its deadline")
     # The probe isolates label validation from unrelated cleanup-run warnings (#1889).
-    comments = wait(f"Zuul's missing-label diagnostic on #{pull['number']}",
-                    lambda: [body for body in bed.comments(pull)
-                             if 'The label "testbed-nonexistent-label" was not found.' in " ".join(body.split())], 120)
-    expect(bool(comments), f"Zuul reports the missing label: {comments[-1][:300]!r}")
+    wait_for_rejection(bed, pull, 'The label "testbed-nonexistent-label" was not found.')
     _, builds = bed.check_result(pull, timeout=120)
     expect(not builds, f"no job was dispatched for an invalid layout: {builds}")
 
@@ -567,10 +574,7 @@ def untrusted_pipeline_is_refused(bed):
     pull = bed.open_pull_request("untrusted-pipeline", {"ci/zuul/zuul.d/testbed-pipeline.yaml": PIPELINE},
                                  "A pipeline in AID's untrusted project")
     expect(bed.commit_status(pull, timeout=600) == "failure", "Zuul reported failure on the pull request")
-    comments = wait(f"Zuul's comment on #{pull['number']}", lambda: bed.comments(pull), 120)
-    # Zuul's own words for it (zuul/exceptions.py, PipelineNotPermittedError).
-    expect(any("Pipelines may not be defined in untrusted repos" in " ".join(body.split()) for body in comments),
-           f"its comment says why: {comments[-1][:300]!r}")
+    wait_for_rejection(bed, pull, "Pipelines may not be defined in untrusted repos")
 
 
 def container_text(container, path):

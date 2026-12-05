@@ -38,6 +38,11 @@
 #       (zuul.conf, [auth admin]; web.md, "The admin API"). Nothing outside the cluster needs a copy: admin-api.sh makes
 #       each token in web's pod. A new secret is the same command, then a restart of web; tokens signed with the old one
 #       stop working.
+#   deploy/zuul/secrets.sh web-app --secret FILE
+#       for the namespace zuul: zuul-web-app, the secret that signs the zuul app's admin tokens (zuul.conf,
+#       [auth aid-app]; web.md, "The zuul app's admin tools"), from FILE: 64 hex digits, `openssl rand -hex 32`. The same
+#       value is the zuul app instance's setting Admin API signing secret, so it is made outside and given to both; a
+#       new one is the same command and the setting changed, then a restart of web.
 #   deploy/zuul/secrets.sh db
 #       for the namespace zuul: zuul-db, new random passwords for the database's users zuul and
 #       root. Only before the database's first start: MariaDB sets them once, into an empty
@@ -60,6 +65,7 @@ app_id=""
 app_key=""
 webhook_token=""
 root=""
+app_secret=""
 secrets_dir=""
 identity=""
 args=()
@@ -75,6 +81,7 @@ while [ $# -gt 0 ]; do
     --app-key) app_key=${2:?--app-key needs a value}; shift 2 ;;
     --webhook-token) webhook_token=${2:?--webhook-token needs a value}; shift 2 ;;
     --root) root=${2:?--root needs a value}; shift 2 ;;
+    --secret) app_secret=${2:?--secret needs a value}; shift 2 ;;
     --secrets-dir) secrets_dir=${2:?--secrets-dir needs a value}; shift 2 ;;
     --identity) identity=${2:?--identity needs a value}; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -299,6 +306,16 @@ case "$command" in
     (umask 077 && openssl rand -hex 32 | tr -d '\n' > "$tmp/secret")
     secret zuul-web-admin Opaque "secret=$tmp/secret"
     echo "zuul-web-admin: a new signing secret for the admin API" >&2
+    ;;
+
+  web-app)
+    [ "${#args[@]}" -eq 0 ] || { usage >&2; exit 2; }
+    [ -n "$app_secret" ] || { echo "web-app needs --secret FILE" >&2; exit 2; }
+    # 256 bits, as HS256's key, in hex: nothing configparser would read as an interpolation. Never echoed.
+    (umask 077 && tr -d '\n' < "$app_secret" > "$tmp/secret")
+    grep -qE '^[0-9a-f]{64}$' "$tmp/secret" || { echo "web-app: the secret is not 64 lowercase hex digits" >&2; exit 2; }
+    secret zuul-web-app Opaque "secret=$tmp/secret"
+    echo "zuul-web-app: the zuul app's admin signing secret" >&2
     ;;
 
   db)

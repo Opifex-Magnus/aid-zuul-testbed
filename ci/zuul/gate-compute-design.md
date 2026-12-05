@@ -2,7 +2,8 @@
 
 This is a design for a coordinated follow-up implementation and rollout, not a
 provider switch. Merging this document changes no job, quota, identity or live
-infrastructure. The orchestrator owns the trusted-config companion and rollout.
+infrastructure. The admin ([Who does what](../../deploy/thunderbox/build-farm.md#running-the-farm)) owns the rollout, and Kristóf merges the
+trusted-config companion in `aid-zuul-config`.
 
 ## Implementation sizing after step 3
 
@@ -14,13 +15,14 @@ The initial activation evicted full Bazel at a 5 GiB home. The orchestrator's
 revised decision is 11 GiB home / 12 GiB scratch, with both idle BuildKits retired
 and no reduction to other tenants. The intermediate 15/16 GiB proposal exceeded
 allocation; this revision saves 4096 MiB.
-Scratch budget: **116256/116736 MiB**, **480 MiB spare**.
+Scratch budget: **130656/136192 MiB**, **5536 MiB spare**.
+The download filler (#2555) takes 64 MiB of it.
 The remaining 528 MiB memory request headroom is not physical memory headroom.
 Keep the 6 GiB limit and 3 GiB heap. Idle baseline and
 activation stop criteria are recorded in `deploy/zuul/gate-compute-node/README.md`.
 The snapshot arithmetic below remains the original design, superseded by those
 rendered inputs for implementation. Additive prerequisites precede the separate
-held routing PR; the orchestrator owns activation and trusted companion merge.
+held routing PR; the admin owns activation, and Kristóf merges the trusted companion.
 
 ## Starting point and intended behavior
 
@@ -135,7 +137,7 @@ Activation requires a live host-pressure audit and a full graph run in the new
 6Gi scratch envelope. Stop on OOM, eviction, disk/memory pressure or the runbook's
 under-4GB host memory condition; do not quietly raise limits, decrease other
 requests or shrink the JVM heap. If proof fails, keep existing routing and record
-an explicit revised capacity decision with the orchestrator.
+an explicit revised capacity decision by Kristóf.
 
 Add `zuul-gate-compute` to both calculators' required tenant inventories; add its
 render to `node-budget.sh`, manifest sets, deployment checks and live scratch
@@ -229,7 +231,7 @@ relabeling one of its check nodes would conceal contention.
    new pool is proven. Run only affected Bazel targets on the farm, deployment
    lint/budget checks, trusted layout/provider tests and seam lint. Do not apply
    shared infrastructure from a proposed commit.
-2. After prerequisites merge, the orchestrator uses a clean merged-main checkout,
+2. After prerequisites merge, the admin uses a clean merged-main checkout,
    audits live allocatable, external reservations, scratch quotas, host memory/PSI
    and OOM/restart counters, and checks the complete rendered budget. Diff all
    new namespace resources at the checked PR-image digest. Establish the new

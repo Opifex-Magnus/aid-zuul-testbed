@@ -11,16 +11,19 @@ import ssl
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.error import HTTPError
 from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 
 COMPONENTS = {
     'zuul': ('scheduler', 'launcher', 'web'),
     'zuul-executor': ('executor',),
-    'build-farm': ('frontend', 'scheduler', 'storage', 'worker-main', 'worker-dev', 'usage', 'farm-prometheus', 'portal'),
+    'build-farm': ('frontend', 'scheduler', 'storage', 'worker-main', 'worker-dev', 'worker-dev-minipc', 'usage', 'farm-prometheus', 'portal'),
 }
 REPOS = ('kristofk/AIDepartment', 'kristofk/aid-zuul-config')
 ERROR = re.compile(r'\bERROR\b|"level"\s*:\s*"(?i:error)"|^E\d{4}\b')
+# Results Zuul gives a buildset whose merger could not prepare its repositories.
+MERGE_FAILED = ('MERGE_CONFLICT', 'MERGE_FAILURE')
 LIMIT = 4 * 1024 * 1024
 SA = Path('/var/run/secrets/kubernetes.io/serviceaccount')
 
@@ -67,7 +70,13 @@ class GitHub:
             if not isinstance(token, str) or not token or expires <= time.time() + 300:
                 raise ValueError('invalid installation token lifetime')
             self.token, self.expires = token, expires
-        return json.loads(read('https://api.github.com' + path, self.token))
+        try:
+            return json.loads(read('https://api.github.com' + path, self.token))
+        except HTTPError as error:
+            if error.code == 401:
+                # Fail this scan; the next poll mints a fresh token without retrying here.
+                self.token, self.expires = None, 0
+            raise
 
 
 def pages(fetch, path, key=None):
@@ -107,6 +116,21 @@ def stuck_checks(github, zuul):
     return count
 
 
+def merger_failures(zuul):
+    """Whether each repository's latest finished post run failed to merge.
+
+    A post run checks out a pushed commit and merges nothing, so it can only fail
+    to merge when the merger itself is broken (#2650). It stays 1 until the next
+    post run on that repository gets past the merger.
+    """
+    samples = []
+    for repo in REPOS:
+        query = urlencode({'project': repo, 'pipeline': 'post', 'complete': 'true', 'limit': 1})
+        sets = zuul('/api/tenant/aid/buildsets?' + query)
+        samples.append((repo, int(bool(sets) and sets[0].get('result') in MERGE_FAILED)))
+    return samples
+
+
 def log_counts(kube):
     samples = []
     for namespace, components in COMPONENTS.items():
@@ -137,12 +161,16 @@ class Observer:
 
     def poll(self, kube, github, zuul):
         lines = []
-        for name, collect in [('logs', lambda: log_counts(kube)), ('checks', lambda: stuck_checks(github, zuul))]:
+        scans = [('logs', lambda: log_counts(kube)), ('checks', lambda: stuck_checks(github, zuul)),
+                 ('merger', lambda: merger_failures(zuul))]
+        for name, collect in scans:
             try:
                 result = collect()
                 lines.append(f'ci_observer_scan_ok{{scan="{name}"}} 1')
                 if name == 'checks':
                     lines.append(f'ci_stuck_check_runs {result}')
+                elif name == 'merger':
+                    lines.extend(f'ci_post_merge_failed{{repo="{repo}"}} {n}' for repo, n in result)
                 else:
                     lines.extend(f'ci_component_errors_10m{{namespace="{ns}",component="{c}"}} {n}' for ns, c, n in result)
             except Exception:

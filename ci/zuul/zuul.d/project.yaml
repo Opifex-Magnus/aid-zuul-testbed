@@ -39,6 +39,7 @@
         - aid-gate-image-changedetection
         - aid-gate-image-clock
         - aid-gate-image-cloudflare
+        - aid-gate-image-digitalocean
         - aid-gate-image-fastmail
         - aid-gate-image-gatus
         - aid-gate-image-github
@@ -46,10 +47,13 @@
         - aid-gate-image-kit
         - aid-gate-image-nextcloud
         - aid-gate-image-preview
+        - aid-gate-image-queue
         - aid-gate-image-ssh
         - aid-gate-image-stdio-mcp
         - aid-gate-image-t3codebox
+        - aid-gate-image-tailscale
         - aid-gate-image-template
+        - aid-gate-image-thunderbox
         - aid-gate-image-webhook-relay
         - aid-gate-image-zuul
         - aid-gate-image-zuul-ui
@@ -58,7 +62,12 @@
         - aid-gate-zuul-node-image
         - aid-gate-infra-build-farm
         - aid-gate-infra-zuul
+        - aid-gate-start-staging
         - aid-gate-staging
+        # The install rehearsal (#2557): defined in kristofk/aid-zuul-config, final, because it holds the rehearsal
+        # node's Tailscale key; the plan names it for a release alone.
+        - aid-gate-start-rehearsal
+        - aid-gate-rehearsal
         - aid-gate-quarantine-swift
         - aid-gate-quarantine-node
     # The nightly (#1350): aid-zuul-config's periodic pipelines, one at 02:00 UTC and one at 03:00; the job's clock runs

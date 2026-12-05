@@ -22,6 +22,28 @@ const ROLE_TASK_KEYS = { "gate-plan": new Set(["name", "ansible.builtin.slurp", 
 // The gate's jobs on the image node, the staging node, and those that block nothing (gate.md, "The gate's jobs").
 const GATE_NODESETS = { "aid-gate-image": /^(aid-gate-(image-|aid-images$|farm-worker$|zuul-node-image$))/, "aid-staging": /^aid-gate-staging$/ };
 const NON_VOTING = /^aid-gate-quarantine-/;
+// A post-run play's hosts: the executor alone, or every node but those Zuul already found unreachable. Zuul lists those
+// in the inventory's group zuul_unreachable; a play that still reaches one fails only after Zuul's SSH retries, about two
+// minutes a play, and holds back the job's retry on a lost node (#2856, deploy/minipc/ci/cluster.md).
+const POST_RUN_HOSTS = /^(localhost|\S+:!zuul_unreachable)$/;
+
+// The hosts of each play of a playbook, a top-level `- key:` item each, its keys two spaces in. Fails closed: null for
+// an item without them (an import), and for any line outside that form (an indented or flow-style playbook, a
+// document marker, content before the first item), so a form this doesn't read is reported, never passed (#2856).
+export function playHosts(text) {
+  const plays = [];
+  // Whether the current item is one this reads: only its keys may name its hosts.
+  let readable = false;
+  for (const line of text.split("\n")) {
+    if (/^\s*(#|$)/.test(line)) continue;
+    const first = line.match(/^- ([A-Za-z0-9_.-]+):(?:\s+(.*))?$/);
+    if (first) { plays.push(first[1] === "hosts" ? (first[2] ?? "").trim() : null); readable = true; continue; }
+    if (!readable || !/^  /.test(line)) { plays.push(null); readable = false; continue; }
+    const key = line.match(/^  hosts:\s*(.*)$/);
+    if (key) plays[plays.length - 1] = key[1].trim();
+  }
+  return plays;
+}
 
 const yamlFiles = (folder) => existsSync(folder)
   ? readdirSync(folder).filter((name) => /\.ya?ml$/.test(name)).sort().map((name) => join(folder, name))
@@ -152,6 +174,7 @@ export function check(root) {
   // AID's jobs and their playbooks, and the project stanzas that say which pipeline runs them.
   const jobs = {};
   const nodesets = {};
+  const postRun = new Set();
   const projects = [];
   for (const file of yamlFiles(at(UNTRUSTED))) {
     const where = posix.join(UNTRUSTED, basename(file));
@@ -191,6 +214,7 @@ export function check(root) {
         for (const path of paths) {
           if (!path.startsWith(PLAYBOOKS)) problems.push(`${where}: job ${name}'s ${key} ${path} is not under ${PLAYBOOKS}`);
           else if (!existsSync(at(path))) problems.push(`${where}: job ${name}'s ${key} ${path} does not exist`);
+          else if (key === "post-run") postRun.add(path);
         }
       }
     }
@@ -236,8 +260,11 @@ export function check(root) {
       for (const name of names) {
         if (name === null) problems.push(`${project.where}: a job in ${pipeline} in a form check.mjs does not read`);
         else if (name === "noop") continue;
-        else if (!jobs[name]) problems.push(`${project.where}: ${pipeline} runs ${name}, which is not one of AID's jobs`);
-        else if (jobs[name].abstract) problems.push(`${project.where}: ${pipeline} runs ${name}, which is abstract`);
+        // A gate job the config project defines (gate.mjs, `config`) is not one of this repository's: Zuul resolves it.
+        else if (!jobs[name] && !(pipeline === "gate" && gateJobs(root).some((job) => job.config && job.name === name))) {
+          problems.push(`${project.where}: ${pipeline} runs ${name}, which is not one of AID's jobs`);
+        }
+        else if (jobs[name]?.abstract) problems.push(`${project.where}: ${pipeline} runs ${name}, which is abstract`);
       }
     }
   }
@@ -271,7 +298,14 @@ export function check(root) {
     for (const { name, app, check } of gateJobs(root)) {
       const job = jobs[name];
       if (!job) continue;
-      if (job.dependencies !== `[${PLAN_JOB}]`) problems.push(`${job.where}: ${name} does not depend on ${PLAN_JOB} alone (dependencies: [${PLAN_JOB}]), so the plan would not decide whether it runs`);
+      // The plan decides whether each of its direct dependents runs. A job may also wait, softly, for other jobs the
+      // plan decides (aid-gate-staging for the jobs that fill its pins, #2555): a soft dependency that is skipped
+      // holds nothing up, and skips nothing.
+      const after = /^\[(.*)\]$/.exec(job.dependencies ?? "")?.[1].split(/,\s*(?![^{]*\})/) ?? [];
+      const softly = after.slice(1).map((entry) => /^\{name: ([a-z0-9-]+), soft: true\}$/.exec(entry)?.[1]);
+      if (after[0] !== PLAN_JOB || softly.some((other) => !other || other === name || !gateJobs(root).some((gate) => gate.name === other))) {
+        problems.push(`${job.where}: ${name} does not depend on ${PLAN_JOB} (dependencies: [${PLAN_JOB}]), then only softly on other gate jobs, so the plan would not decide whether it runs`);
+      }
       const nodeset = Object.entries(GATE_NODESETS).find(([, pattern]) => pattern.test(name))?.[0] ?? "aid-gate-compute";
       const actualNodeset = effectiveNodeset(name);
       if (actualNodeset !== nodeset) problems.push(`${job.where}: ${name} runs on ${actualNodeset ?? "the PR node"}, not ${nodeset}`);
@@ -279,6 +313,16 @@ export function check(root) {
       // A job for one application or one check names it last, as the step's <name>.
       const named = app ?? check;
       if (named && name.endsWith(`-${named}`) && !(job.scriptArgs ?? "").replace(/\s/g, "").endsWith(`,${named}]`)) problems.push(`${job.where}: ${name}'s script_args do not end with ${named}`);
+    }
+  }
+
+  // A post-run playbook leaves alone a node Zuul already found unreachable (#2856).
+  for (const path of [...postRun].sort()) {
+    const plays = playHosts(read(path));
+    if (!plays.length) problems.push(`${path}: no play check.mjs reads: a post-run playbook is a list of plays, each naming its hosts`);
+    for (const hosts of plays) {
+      if (!hosts) problems.push(`${path}: a play in a form check.mjs does not read: a post-run play names its hosts, as a top-level \`- hosts:\` item or two spaces in`);
+      else if (!POST_RUN_HOSTS.test(hosts)) problems.push(`${path}: a post-run play on ${hosts}: use localhost, or ${hosts}:!zuul_unreachable so a lost node is skipped`);
     }
   }
 

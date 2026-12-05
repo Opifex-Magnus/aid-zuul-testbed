@@ -57,10 +57,25 @@ services:
 
   zookeeper:
     image: ${ZOOKEEPER_IMAGE:?}
+    # As deploy/zuul/server/zookeeper.yaml starts it: an ensemble of one (#2625) rewrites its configuration, so zoo.cfg
+    # is copied into a writable folder, with the image's own files, and handed to the image's user (the entrypoint
+    # drops to it from root); then the image's entrypoint and command.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        cp -R /conf/. "$$ZOO_CONF_DIR/"
+        cp /zoo-config/zoo.cfg "$$ZOO_CONF_DIR/zoo.cfg"
+        [ "$$(id -u)" != 0 ] || chown -R zookeeper:zookeeper "$$ZOO_CONF_DIR"
+        exec /docker-entrypoint.sh zkServer.sh start-foreground
     environment:
       ZK_SERVER_HEAP: "256"
+      ZOO_CONF_DIR: /conf-rw
+      ZOOCFGDIR: /conf-rw
+      ZOO_MY_ID: "1"
+    tmpfs: [/conf-rw]
     volumes:
-      - ../../../../deploy/zuul/server/zoo.cfg:/conf/zoo.cfg:ro
+      - ../../../../deploy/zuul/server/zoo.cfg:/zoo-config/zoo.cfg:ro
       - ${TESTBED_WORK:?}/zookeeper-tls:/tls:ro
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/2281"]
@@ -69,7 +84,8 @@ services:
       interval: 300s
     networks:
       zuul:
-        aliases: [zookeeper.zuul.svc.cluster.local]
+        # The clients' name, and zoo.cfg's server.1, the member's own.
+        aliases: [zookeeper.zuul.svc.cluster.local, zookeeper-0.zookeeper-peers.zuul.svc.cluster.local]
 
   db:
     image: ${MARIADB_IMAGE:?}

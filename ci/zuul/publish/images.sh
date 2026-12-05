@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Zuul's infrastructure images, the job aid-publish-images in post (ci/zuul/publish.md, #1650): on a merge into main
-# that changes an image's inputs (ci/zuul/publish/images.mjs), it is built, checked and published through the pusher,
-# with the commands gate checks it with (ci/zuul/gate.sh's farm-worker and zuul-node-image):
+# that changes an image's inputs (ci/zuul/publish/images.mjs), the gate's candidate of this tree is promoted (#2593,
+# ci/image-candidate.mjs) and published through the pusher. Only without one, and while ci/image-promotion.json allows
+# it, it is built and checked here, with the commands gate checks it with (ci/zuul/gate.sh's farm-worker and
+# zuul-node-image):
 #
 #   zuul-node          aid/zuul-node:ubuntu26.04-<commit>, the PR node's, and aid/zuul-node:post-ubuntu26.04-<commit>,
 #                      the post node's and the gate image node's (ci/zuul-node-image.mjs)
 #   build-farm-worker  aid/build-farm-worker:<swift>-ubuntu26.04-<commit>, the build farm's workers'
 #                      (ci/build-farm-worker.mjs)
 #
-#   ci/zuul/publish/images.sh build   which images publish; each built, checked, and pushed by digest to the scratch
-#                                     registry
+#   ci/zuul/publish/images.sh build   which images publish; each promoted from the gate's candidate into this job's
+#                                     scratch repository, or else built, checked and pushed there by digest
 #   ci/zuul/publish/images.sh push    each checked image through the pusher (Zuul's token: CI_PUBLISH_TOKEN_FILE); one
 #                                     that fails leaves the others published, and fails the job
 #
@@ -31,17 +33,32 @@ case $stage in
       outputs "$images/$name.policy" node ci/zuul/publish/images.mjs "$name"
       [ "$(output "$images/$name.policy" publish)" = true ] || continue
       repository=$(output "$images/$name.policy" repository)
-      echo "== $name: build and check"
-      # Each line of the list: <repository> <scratch image by digest> <tag>, one per image to publish.
+      # Each line of the list: <repository> <scratch image by digest> <tag>, one per image to publish. The tags are this
+      # commit's, whichever tree-identical gate run built the images.
       case $name in
         zuul-node)
-          outputs "$images/$name" node ci/zuul-node-image.mjs build
-          printf '%s %s %s\n' "$repository" "$(output "$images/$name" image)" "$(output "$images/$name" version)" \
-            "$repository" "$(output "$images/$name" post_image)" "$(output "$images/$name" post_version)" >> "$images/list"
+          outputs "$images/$name.tags" node ci/zuul-node-image.mjs tags
+          if promoted "$images/$name.promoted" zuul-node zuul-post-node; then
+            echo "== $name: promoted the gate's images"
+            node_image=$(output "$images/$name.promoted" zuul-node) post_image=$(output "$images/$name.promoted" zuul-post-node)
+          else
+            echo "== $name: build and check"
+            outputs "$images/$name" node ci/zuul-node-image.mjs build
+            node_image=$(output "$images/$name" image) post_image=$(output "$images/$name" post_image)
+          fi
+          printf '%s %s %s\n' "$repository" "$node_image" "$(output "$images/$name.tags" version)" \
+            "$repository" "$post_image" "$(output "$images/$name.tags" post_version)" >> "$images/list"
           ;;
         build-farm-worker)
-          outputs "$images/$name" node ci/build-farm-worker.mjs build
-          printf '%s %s %s\n' "$repository" "$(output "$images/$name" image)" "$(output "$images/$name" version)" >> "$images/list"
+          if promoted "$images/$name.promoted" build-farm-worker; then
+            echo "== $name: promoted the gate's image"
+            image=$(output "$images/$name.promoted" build-farm-worker)
+          else
+            echo "== $name: build and check"
+            outputs "$images/$name" node ci/build-farm-worker.mjs build
+            image=$(output "$images/$name" image)
+          fi
+          printf '%s %s %s\n' "$repository" "$image" "$(node ci/build-farm-worker.mjs version)" >> "$images/list"
           ;;
       esac
     done

@@ -21,6 +21,9 @@ done
 [[ $ZUUL_NEWREV =~ ^[0-9a-f]{40}$ && $ZUUL_OLDREV =~ ^[0-9a-f]{40}$ ]] || { echo "job-env: the push has no commit range" >&2; exit 2; }
 [ "$(git rev-parse HEAD)" = "$ZUUL_NEWREV" ] || { echo "job-env: the checkout is not $ZUUL_NEWREV" >&2; exit 2; }
 
+# Every Bazel of the job takes its downloads from the CI download store alone (ci/downloads.py, #2555): post fetches
+# nothing from the internet.
+python3 ci/downloads.py prepare --pipeline "$ZUUL_PIPELINE" >&2
 export CI_SYSTEM=zuul
 export CI_RUNNER=self-hosted ARC=true
 export GITHUB_REPOSITORY=kristofk/AIDepartment GITHUB_SERVER_URL=https://github.com
@@ -69,6 +72,46 @@ if [ -n "${CI_GITHUB_TOKEN_FILE:-}" ]; then
     '!f() { [ "$1" = get ] || exit 0; echo username=x-access-token; printf "password=%s\n" "$(cat "$CI_GITHUB_TOKEN_FILE")"; }; f'
 fi
 
+# retry <command...>: a publishing step that reaches another service (GitHub, the pusher, the index branch, the public
+# registry), run again after a failure that may pass (#2594): at most CI_RETRY_ATTEMPTS times in all (3), waiting
+# CI_RETRY_DELAY_SECONDS (30), then twice as long, between them. Zuul's own `attempts` retries a job only when its
+# pre-run fails or its node is lost, never after a run playbook failed, so the retry is here, step by step: every step
+# given to it is idempotent (ci/zuul/publish.md, "Retries and the operator's page"). Exit status 3 is a refusal (a
+# version released already, a tag at another commit), which no retry changes: returned at once, as is the last
+# attempt's status.
+retry() {
+  local attempts=${CI_RETRY_ATTEMPTS:-3} delay=${CI_RETRY_DELAY_SECONDS:-30} attempt=1 status
+  while :; do
+    status=0
+    "$@" || status=$?
+    if [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || [ "$attempt" -ge "$attempts" ]; then return "$status"; fi
+    echo "retry: '$*' failed (exit $status), attempt $attempt of $attempts: again in ${delay}s" >&2
+    sleep "$delay"
+    attempt=$((attempt + 1)) delay=$((delay * 2))
+  done
+}
+
 # outputs and output, and the image steps gate shares with these jobs.
 # shellcheck source=ci/zuul/steps.sh
 . ci/zuul/steps.sh
+
+# promoted <file> <name>...: the gate's candidate of this commit's tree for these images (#2593, ci/image-candidate.mjs),
+# promoted into this job's own scratch repositories, `<name>=<image>` lines in <file>. aid-zuul-config's trusted lookup
+# wrote what it found to CI_IMAGE_CANDIDATES_FILE (ci/zuul/publish.md, "Promotion"). Without one, false while
+# ci/image-promotion.json lets post build the images itself; the job fails when it does not.
+promoted() {
+  local file=$1 required
+  shift
+  if [ -n "${CI_IMAGE_CANDIDATES_FILE:-}" ] && [ -s "$CI_IMAGE_CANDIDATES_FILE" ] \
+    && outputs "$file" node ci/image-candidate.mjs promote "$CI_IMAGE_CANDIDATES_FILE" "$@"; then
+    echo "Promoted $*, as the gate built and checked them from this commit's tree ($(output "$file" built_by)): nothing was built." >> "$GITHUB_STEP_SUMMARY"
+    return 0
+  fi
+  required=$(node ci/image-candidate.mjs required)
+  if [ "$required" = required=true ]; then
+    echo "publish: no candidate of $* from this commit's tree, and ci/image-promotion.json requires one: nothing is built after a merge (ci/zuul/publish.md, \"Promotion\")" >&2
+    exit 1
+  fi
+  echo "publish: no candidate of $* from this commit's tree: building it, while ci/image-promotion.json allows it" >&2
+  return 1
+}

@@ -7,9 +7,9 @@ What Zuul runs for AID (#1341, #1346), in two repositories:
   ([`deploy/zuul/job-secrets.md`](../../deploy/zuul/job-secrets.md), #1351).
 - **This folder**, AID's own project (untrusted): the job library, AID's jobs, and which pipeline runs which.
 
-Zuul's deployment is [`deploy/zuul/`](../../deploy/zuul/README.md). The cutover is held until
-the orchestrator completes [cutover.md](cutover.md); it records every live prerequisite and
-runner retirement. After that switch, Zuul alone gates main and publishes from it.
+Zuul's deployment is [`deploy/zuul/`](../../deploy/zuul/README.md). The cutover is done: #1355 closed on
+2026-11-17, and [cutover.md](cutover.md) records every live prerequisite and runner retirement.
+Since that switch, Zuul alone gates main and publishes from it.
 
 | Path | What | A pull request's change to it |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ decides what every job may do and see.
   providers of build nodes. Its playbooks run outside the sandbox that untrusted playbooks get, and see the secrets it
   defines. So Zuul never runs a proposed change to it: a pull request there is checked for configuration errors, and
   takes effect once it is merged. It has merge controls of its own: `main` is protected, a change is a pull request
-  reviewed by the other bot, and only the orchestrator merges.
+  reviewed by the other bot, and only Kristóf merges.
 - **AID's project is untrusted.** Its jobs, playbooks and roles are tested *speculatively*: a pull request that adds
   or changes a job runs that job, as changed, on itself, merged onto `main` and onto the pull requests ahead of it in
   the gate. What it may not do, Zuul refuses with a configuration error on the pull request: a pipeline, or a base job
@@ -69,10 +69,11 @@ the steps (#1341):
   since each of those jobs holds a secret ([publish.md](publish.md)). The [comparison](comparison.md) records the
   cheap and gate coverage gaps of 2026-11-15, which #1520 (check's) and #1521 (gate's, these jobs) close.
 
-Check and gate's non-image jobs share three disposable `aid-check-pod-node` slots in `zuul-nodes`.
-The namespace quota and the trusted `aid-k3s-check-pods` provider's `resource-limits: {pods: 3}`
-must agree. The orchestrator updates that private provider after the quota change merges and the
-step 3 host and farm ramp (#1885) is applied. Gate image and post providers retain one slot each.
+Check and gate's non-image jobs share four disposable `aid-check-pod-node` slots in `zuul-nodes` (three until #2558).
+The namespace quota and the trusted `aid-k3s-check-pods` provider's `resource-limits: {pods: 4}`
+must agree; until the provider says 4, Zuul starts three and the fourth quota slot stays unused. That private provider was updated after the quota change merged and the step 3 host
+and farm ramp (#1885) was applied; a later change to the quota needs the provider's too, merged by
+Kristóf. Gate image and post providers retain one slot each.
 #1867 will give gate non-image jobs a separate pod; its current proposed 1 GiB / 100m CPU request
 would bring the total to 18656/18048 MiB and 8330/9000m CPU. Step 3 leaves 416 MiB. The
 [orchestrator's #1885 scope decision](https://github.com/kristofk/AIDepartment/issues/1885#decided-by-the-orchestrator-2026-11-19)
@@ -132,9 +133,11 @@ An ordinary pull request here, tested by Zuul on itself:
 2. List it under the pipelines that should run it, in [`zuul.d/project.yaml`](zuul.d/project.yaml): `check` for every
    pull request, `gate` for what must pass before a merge.
 3. Open the pull request. Zuul's `check` runs the new job on it, as the pull request defines it. A mistake in the
-   configuration fails `check` with Zuul's error on the pull request. Fix it and push. For an unrelated failure on
-   an unchanged, reviewed head, record the failure and use the authenticated
-   [same-head check recovery](../../deploy/zuul/web.md#recovering-check-on-the-same-head); `recheck` is ignored.
+   configuration fails `check` with Zuul's error on the pull request. Fix it and push. For a flaky or infrastructure
+   failure on an unchanged open head that already has an `aid/check` run, record the failure first and post a
+   separate comment whose entire body is `recheck` (write access required; reruns `check` only). If `aid/check` never
+   ran on that head (for example after a lost webhook), use the authenticated
+   [same-head check recovery](../../deploy/zuul/web.md#recovering-check-on-the-same-head).
 
 A new playbook or role goes under [`playbooks/`](playbooks), and is tested the same way. Keep it to calling Bazel or a
 script: a new kind of step is a script.
@@ -144,7 +147,7 @@ script: a new kind of step is a script.
 ## Changing the pipelines or the base job
 
 They are in kristofk/aid-zuul-config, whose README has the rules: never merge there yourself; a change is a pull
-request, reviewed by the other bot and merged by the orchestrator.
+request, reviewed by the other bot and merged by Kristóf.
 
 1. Run the test bed with the branch ([The test bed](#the-test-bed)): it loads it as the config project, as ThunderBox
    would after the merge, and runs every check.
@@ -176,7 +179,8 @@ Docker Compose on a GitHub-hosted runner, and checks it with ordinary pull reque
 1. the layout loads: the copy of aid-zuul-config as the config project, and AID's project, with no configuration
    error;
 2. a pull request that adds a job (an `aid-bazel` job building a new target) runs it on itself, and reports success
-   on the pull request, while `main` still has no such job;
+   on the pull request, while `main` still has no such job; a bare `recheck` comment then reruns `check` on the same
+   head without affecting `gate`;
 3. a job requesting an unknown label fails with Zuul's exact label-not-found configuration error and no
    dispatched builds; its proposed library uses equivalent cleanup post-runs so unrelated deprecations cannot
    hide the diagnostic (#1889);
@@ -346,6 +350,9 @@ without the test bed's build node:
     `ci/zuul/zuul.d/` and the config copy only for its `testbed/` (its build node and its jobs with a secret);
   - no pipeline and no base job in AID's project;
   - every playbook a job names exists under `ci/zuul/playbooks/`, and every role a playbook names exists beside it;
+  - every play of a post-run playbook runs on `localhost` or skips the nodes Zuul already found unreachable
+    (`hosts: all:!zuul_unreachable`), so a lost node's job is retried without waiting for its post-run to time out
+    (#2856; [cluster.md](../../deploy/minipc/ci/cluster.md), "A node that stops answering");
   - every job of AID's is `aid-bazel` or `aid-script`, or inherits one of them; every role runs only Ansible's
     `command` and `assert`, but `gate-plan`, which only reads the plan and hands its jobs to Zuul (`slurp`,
     `zuul_return`);
@@ -377,3 +384,34 @@ with older test-bed snapshots. The assertion requires Zuul's exact `The label "�
 wording, a failed check, and zero dispatched builds; merely quoting `label: …` is insufficient.
 The focused run omits gate/secrets scenarios and their whole-run MQTT assertions; it does not replace the
 standard test bed for changes to those paths.
+
+
+### Configuration warnings hiding a rejection (#1889)
+
+The cleanup migration in #1995 replaced AID's scratch jobs' deprecated `cleanup-run` with
+`post-run` dictionaries carrying `cleanup: true`. These still run on abort; the scratch semaphore
+and cleanup's fence-before-delete ordering remain required by `ci/scratch-lifecycle.test.mjs`.
+`ci/zuul/check.mjs` rejects deprecated entries, so new jobs cannot reintroduce this warning.
+
+The warning-only report on testbed PR #56 was a native reporter bug, rather than a successful
+validation of the proposed base job. In the pinned [Zuul 14.3.0 source release](https://pypi.org/project/zuul/14.3.0/#files):
+
+- `QueueItem.getConfigErrors(errors=True, warnings=True)` (`zuul/model.py`) includes both severities
+  by default, in their original order.
+- `BaseReporter._formatItemReportConfigError` (`zuul/reporter/__init__.py`) takes
+  `item.getConfigErrors()[0].error` without filtering warnings.
+- `BaseReporter._formatItemReport` separately appends the first warning with
+  `getConfigErrors(errors=False, warnings=True)`. When an inherited warning is first, the report
+  therefore prints it twice and omits the fatal error, exactly as PR #56 shows.
+
+Reproducing the config-error formatter from that source with a warning followed by
+`Base jobs may only be defined in config projects` returns the warning. Reversing the same two
+entries returns the rejection. The upstream correction would select errors with `warnings=False`
+for the config-error body; removing deprecated job syntax avoids this trigger without patching
+Zuul or changing validation policy.
+
+Negative scenarios 3–5 require their specific rejection text. They wait for that diagnostic even
+when a warning-only comment arrives first, and time out if it never arrives. An unrelated warning
+or a failed status alone cannot pass them. Scenario 3 additionally requires no dispatched builds.
+The compatibility conversion above applies only to older copied job libraries; it is not a
+reporter fix and does not replace the standard test bed.

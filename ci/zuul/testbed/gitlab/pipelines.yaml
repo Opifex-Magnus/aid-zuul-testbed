@@ -20,6 +20,9 @@
       gitlab:
         - event: gl_merge_request
           action: [opened, changed]
+        - event: gl_merge_request
+          action: comment
+          comment: (?i)^\s*recheck\s*$
     start:
       gitlab:
         comment: false

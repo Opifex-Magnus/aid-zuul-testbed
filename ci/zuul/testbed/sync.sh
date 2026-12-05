@@ -2,7 +2,7 @@
 # sync.sh: copies the layout into the test bed's two repositories (../README.md, "The test bed"):
 #   ci/zuul/testbed/sync.sh /path/to/testbed-checkout /path/to/aid-zuul-config-checkout /path/to/config-testbed-checkout
 # The test bed's checkout gets: ci/zuul/; from deploy/zuul/ the zuul.conf, ZooKeeper's configuration, secrets.sh and the
-# executor's log script (store-logs.sh, which the base job's post-run runs), and
+# executor's log script (store-logs.sh, which the base job's post-run runs), the observer runtime check, and
 # the images ThunderBox runs (as testbed.env, with the config copy's repository); what AID's jobs run (a stand-in for
 # each script a job names, .bazelversion, and a Bazel workspace whose one test is the gate's stand-in, from workspace/);
 # the workflow; and TESTBED, the commits it came from.
@@ -45,6 +45,12 @@ cp "$here/providers.yaml" "$config_dest/testbed/"
 while IFS= read -r file; do
   rm "$file"
 done < <(grep -rlE '^- secret:|^ +secrets:' "$config_dest/zuul.d" || true)
+# The credential-free scratch maintenance job survives secret stripping. Its project
+# restriction must name the copied project, never a production project outside this tenant.
+if [ -f "$config_dest/zuul.d/scratch.yaml" ]; then
+  sed -i "s#allowed-projects: \[kristofk/AIDepartment\]#allowed-projects: [$testbed_repository]#" \
+    "$config_dest/zuul.d/scratch.yaml"
+fi
 # What the test bed's token cannot do, as patch.py does for Zuul: report check runs (only a GitHub App can) and say
 # what permission a pull request's author has (the workflow's token is no collaborator). So the config copy's
 # pipelines report commit statuses instead, and start on any author's events. A check run carries a configuration
@@ -59,12 +65,15 @@ pipelines="$config_dest/zuul.d/pipelines.yaml"
 # checks its schema and gate's review filters with the pinned scheduler's driver.
 cp "$pipelines" "$pipelines.original"
 on_check=$(grep -c 'aid-zuul:aid/check:success$' "$pipelines" || true)
-TESTBED_CHECK_STATUS="'github-actions(\\[bot\\])?:aid/check:success'" awk '
-  BEGIN { status = ENVIRON["TESTBED_CHECK_STATUS"] }
+on_any_check=$(grep -cE "status: '?aid-zuul:aid/check:\.\*'?$" "$pipelines" || true)
+TESTBED_CHECK_STATUS="'github-actions(\\[bot\\])?:aid/check:success'" \
+TESTBED_ANY_CHECK_STATUS="'github-actions(\\[bot\\])?:aid/check:.*'" awk '
+  BEGIN { status = ENVIRON["TESTBED_CHECK_STATUS"]; any_status = ENVIRON["TESTBED_ANY_CHECK_STATUS"] }
   /^ +- event: check_run$/ { sub(/check_run$/, "pull_request"); print; checkrun = 1; next }
   checkrun && /^ +action: completed$/ { sub(/completed$/, "status"); print; next }
   checkrun && /^ +check: aid-zuul:aid\/check:success$/ { sub(/check: .*/, "status: " status); print; checkrun = 0; next }
   /^ +status: aid-zuul:aid\/check:success$/ { sub(/status: .*/, "status: " status); print; next }
+  /^ +status: \047?aid-zuul:aid\/check:\.\*\047?$/ { sub(/status: .*/, "status: " any_status); print; next }
   /^ +check: (in_progress|queued)$/ { sub(/check: .*/, "status: pending"); print; next }
   /^ +check: success$/ { sub(/check: success/, "status: success"); print; next }
   /^ +check: failure$/ { sub(/check: failure/, "status: failure"); print; failed = 1; next }
@@ -76,7 +85,8 @@ TESTBED_CHECK_STATUS="'github-actions(\\[bot\\])?:aid/check:success'" awk '
 if grep -qE '^ +(check|permission): |event: check_run|aid-zuul:' "$pipelines"; then
   echo "$pipelines: a check run or a permission the test bed cannot take is left: look at sync.sh again" >&2; exit 1
 fi
-if [ "$(grep -cF 'github-actions(\[bot\])?:aid/check:success' "$pipelines")" -ne "$on_check" ]; then
+if [ "$(grep -cF 'github-actions(\[bot\])?:aid/check:success' "$pipelines" || true)" -ne "$on_check" ] ||
+   [ "$(grep -cF 'github-actions(\[bot\])?:aid/check:.*' "$pipelines" || true)" -ne "$on_any_check" ]; then
   echo "$pipelines: not every requirement or trigger on check's result is on its status: look at sync.sh again" >&2; exit 1
 fi
 if [ "$(grep -c '^ *status: failure$' "$pipelines")" -ne "$(grep -A1 '^ *status: failure$' "$pipelines" | grep -c '^ *comment: true$')" ]; then
@@ -92,7 +102,7 @@ if [ "${TESTBED_LOOP:-}" = 1 ]; then
 else
   awk '
     /^ +require:$/ { require = 1 }
-    /^ +(reject|trigger):$/ { require = 0 }
+    /^ +(start|reject|trigger):$/ { require = 0 }
     require && /^ +review:$/ { match($0, /^ +/); indent = RLENGTH; skip = 1; next }
     skip { match($0, /^ +/); if (RLENGTH > indent) next; skip = 0 }
     { print }
@@ -106,10 +116,22 @@ cp -R "$root/ci/zuul" "$dest/ci/zuul"
 mv "$pipelines.original" "$dest/ci/zuul/testbed/original-pipelines.yaml"
 cp "$root/deploy/zuul/server/config/zuul.conf" "$dest/deploy/zuul/server/config/"
 mkdir -p "$dest/deploy/zuul/server/launcher"
-cp "$root/deploy/zuul/server/launcher/"*.py "$dest/deploy/zuul/server/launcher/"
+cp "$root/deploy/zuul/server/launcher/"*.py "$root/deploy/zuul/server/launcher/admission.json" "$dest/deploy/zuul/server/launcher/"
 cp "$root/deploy/zuul/server/zoo.cfg" "$dest/deploy/zuul/server/"
 cp "$root/deploy/zuul/secrets.sh" "$dest/deploy/zuul/"
 cp "$root/deploy/zuul/executor/store-logs.sh" "$dest/deploy/zuul/executor/"
+# run.sh checks the observer in the pinned scheduler. Copy its Python runtime and test fixture:
+# the production BUILD.bazel pulls unrelated packages into the minimal test workspace.
+mkdir -p "$dest/deploy/zuul/observability"
+cp "$root/deploy/zuul/observability/observer.py" "$root/deploy/zuul/observability/observer_test.py" \
+  "$root/deploy/zuul/observability/rules-test.yaml" "$dest/deploy/zuul/observability/"
+# The config copy's Bazel role uses these real helpers even when job scripts are stand-ins; every job's pre-run and
+# post-run run the real download rule (ci/downloads.py). The test bed has no download store and no filler, so its copy
+# of the switch is off whatever main's is: closed, a job would refuse to start without the store (#2555).
+cp "$root/ci/bazel-job.py" "$root/ci/bazel-log-budget.json" "$root/ci/downloads.py" \
+  "$root/ci/downloads.json" "$dest/ci/"
+python3 -c 'import json, sys; p = sys.argv[1]; c = json.load(open(p)); c["mode"] = "off"; open(p, "w").write(json.dumps(c, indent=2) + "\n")' \
+  "$dest/ci/downloads.json"
 # A stand-in for each script a job of AID's names: the test bed's repository is public, and holds only what Zuul needs.
 scripts=$(sed -n 's/^      script: //p' "$root/ci/zuul/zuul.d/jobs.yaml")
 [ -n "$scripts" ] || { echo "no script in ci/zuul/zuul.d/jobs.yaml: look at sync.sh again" >&2; exit 1; }
@@ -209,7 +231,7 @@ from() { # from <checkout> <repository> [<path>...]
   printf '%s at %s%s' "$2" "$(git -C "$1" rev-parse HEAD)" "$([ "$dirty" -eq 0 ] || echo ", with uncommitted changes")"
 }
 printf 'Copies of %s and %s, for the Zuul test bed (ci/zuul/README.md)%s.\n' \
-  "$(from "$root" "kristofk/AIDepartment ci/zuul" ci/zuul deploy/zuul .bazelversion)" \
+  "$(from "$root" "kristofk/AIDepartment ci/zuul" ci/zuul deploy/zuul ci/bazel-job.py ci/bazel-log-budget.json ci/downloads.py ci/downloads.json .bazelversion)" \
   "$(from "$config" kristofk/aid-zuul-config)" \
   "$([ "${TESTBED_LOOP:-}" = 1 ] && echo ", its two-agent loop's run")" | tee "$dest/TESTBED" > "$config_dest/TESTBED"
 echo "copied into $dest and $config_dest: $(cat "$dest/TESTBED")"

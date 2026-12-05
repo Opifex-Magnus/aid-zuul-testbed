@@ -1,0 +1,9 @@
+# The post-run of aid-bazel and aid-script (zuul.d/jobs.yaml): the canonical-ID markers a filling job's Bazel wrote
+# beside store entries, sent to the filler so that a closed build finds those entries too (ci/downloads.py, #2555).
+# Not on a node Zuul already found unreachable: it would only fail there after Zuul's SSH retries (#2856).
+- hosts: all:!zuul_unreachable
+  tasks:
+    - name: Send the job's canonical-ID markers to the download filler
+      ansible.builtin.command:
+        argv: [python3, ci/downloads.py, markers]
+        chdir: "{{ zuul.project.src_dir }}"

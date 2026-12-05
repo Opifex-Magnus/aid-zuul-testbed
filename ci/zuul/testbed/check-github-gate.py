@@ -45,6 +45,70 @@ def check_runs_end(pipelines):
               "completes")
 
 
+def check_recheck(check_pipeline, check_filters, gate_filters):
+    """check's recheck comment trigger (#2243): bare comment, write access, existing aid/check run, never gate."""
+    assert "supercedes" not in check_pipeline, f"check must not supercede another pipeline: {check_pipeline.get('supercedes')}"
+    comment_pairs = [
+        (config, event_filter)
+        for config, event_filter in zip(check_pipeline["trigger"]["github"], check_filters)
+        if config.get("action") == "comment"
+    ]
+    assert len(comment_pairs) == 1, f"expected 1 comment trigger on check, found {len(comment_pairs)}"
+    _, recheck_filter = comment_pairs[0]
+
+    def make_event(comment, permission="write"):
+        event = GithubTriggerEvent()
+        event.connection_name = "github"
+        event.type = "pull_request"
+        event.action = "comment"
+        event.permission = permission
+        event.comment = comment
+        return event
+
+    def make_change(*, is_open=True, current=True, contexts=None):
+        change = PullRequest(None)
+        change.number = 1
+        change.open = is_open
+        change.is_current_patchset = current
+        change.draft = False
+        change.contexts = set(contexts) if contexts is not None else {("aid-zuul", "aid/check", "failure")}
+        change.reviews = [{"by": {"username": "reviewer-write"}, "type": "approved", "permission": "write"}]
+        return change
+
+    for text in ("recheck", "RECHECK", "Recheck", "  recheck  ", "\nrecheck\n", "\trecheck\r\n"):
+        for permission in ("write", "admin"):
+            for state in ("failure", "cancelled", "success", None):
+                change = make_change(contexts={("aid-zuul", "aid/check", state)})
+                assert recheck_filter.matches(make_event(text, permission), change), (text, permission, state)
+
+    for bad_text in ("", "   ", "please recheck", "recheck please", "recheck\nreason", "recheck: flake",
+                     "regate", "check-external"):
+        assert not recheck_filter.matches(make_event(bad_text), make_change()), f"accepted non-bare comment {bad_text!r}"
+
+    assert not recheck_filter.matches(make_event("recheck", "read"), make_change()), "read-only recheck accepted"
+    assert not recheck_filter.matches(make_event("recheck"), make_change(is_open=False)), "closed PR recheck accepted"
+    assert not recheck_filter.matches(make_event("recheck"), make_change(current=False)), "non-current recheck accepted"
+
+    for bad_contexts in (
+        set(),
+        {("aid-zuul", "aid/check-external", "failure")},
+        {("aid-zuul", "aid/gate", "failure")},
+        {("other-app", "aid/check", "failure")},
+    ):
+        assert not recheck_filter.matches(make_event("recheck"), make_change(contexts=bad_contexts)), (
+            f"recheck accepted without aid/check status: {bad_contexts}"
+        )
+
+    # Isolation: recheck never triggers gate, and regate never triggers check.
+    green_change = make_change(contexts={("aid-zuul", "aid/check", "success")})
+    recheck_event = make_event("recheck", "write")
+    assert not any(f.matches(recheck_event, green_change) for f in gate_filters), "recheck matched a gate trigger"
+    regate_event = make_event("regate", "write")
+    assert not any(f.matches(regate_event, make_change()) for f in check_filters), "regate matched a check trigger"
+    print("Check recheck: bare write/admin comments rerun open current heads with aid/check; "
+          "non-bare, read-only, closed, non-current, and unvouched/external heads refused; isolated from gate")
+
+
 def check(path):
     # The pipelines GitHub starts: periodic-0200 and periodic-0300 are the timer's (#1350), and have no GitHub trigger.
     pipelines = [item["pipeline"] for item in yaml.safe_load(Path(path).read_text())
@@ -63,6 +127,9 @@ def check(path):
     assert not context.error_list, [error.error for error in context.error_list]
     print("Original pipelines: GitHub trigger/require/reject schemas loaded without warnings")
     check_runs_end(pipelines)
+
+    check_pipeline = next(pipeline for pipeline in pipelines if pipeline["name"] == "check")
+    check_recheck(check_pipeline, filters["check"], filters["gate"])
 
     gate = next(pipeline for pipeline in pipelines if pipeline["name"] == "gate")
     required = GithubRefFilter.requiresFromConfig("github", gate["require"]["github"])

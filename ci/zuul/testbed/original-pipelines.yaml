@@ -13,15 +13,25 @@
       A pull request opened or pushed to by an account with write access, with the pull request's own job changes.
     manager: independent
     # Zuul knows the permission of whoever caused an event, not who wrote the pull request (AIDepartment's
-    # deploy/zuul/github.md, "Who makes Zuul run what"). So check starts only on the events the pull request's own
-    # author or a collaborator pushing to it causes: no "recheck", no reopened, no re-run, each of which a maintainer
-    # would cause on a stranger's pull request. To run check again, push. Anyone's pull request runs without the
-    # farm in check-external.
+    # deploy/zuul/github.md, "Who makes Zuul run what"). So check starts on opened/changed only when caused by an
+    # account with write access, and on a bare "recheck" comment by an account with write access only when the current
+    # open head already has an aid/check check run from aid-zuul (AIDepartment#2243). That lets a maintainer rerun
+    # check after a flaky or infrastructure failure without pushing, while still refusing stranger pull requests that
+    # have never been vouched for into check (check-external reports aid/check-external, not aid/check). Still no
+    # reopened and no check-run re-run. Anyone's pull request runs without the farm in check-external.
     trigger:
       github:
         - event: pull_request
           action: [opened, changed]
           permission: write
+        - event: pull_request
+          action: comment
+          comment: (?i)^\s*recheck\s*$
+          permission: write
+          require:
+            open: true
+            current-patchset: true
+            status: 'aid-zuul:aid/check:.*'
     start:
       aid-events:
         topic: aid/zuul/reports

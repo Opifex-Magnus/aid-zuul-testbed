@@ -74,6 +74,67 @@ class GitHubTest(unittest.TestCase):
                 self.assertEqual(stdout.getvalue() + stderr.getvalue(), '')
                 self.assertNotIn(b'secret', body)
 
+    def test_rejected_token_fails_scan_then_recovers_on_next_poll(self):
+        for rejected_path in ('/pulls?', '/check-runs?'):
+            with self.subTest(rejected_path=rejected_path):
+                self.github.token, self.github.expires = 'rejected-token', self.now + 3600
+                calls = []
+                rejection = o.HTTPError('https://api.github.com', 401, 'secret-response', {}, io.BytesIO(b'secret-body'))
+                self.addCleanup(rejection.close)
+                def read(url, token, **kwargs):
+                    calls.append((url, token))
+                    if url.endswith('/access_tokens'):
+                        return json.dumps({'token': 'fresh-token', 'expires_at': dt_from_stamp(self.now + 3600)})
+                    if token == 'rejected-token' and rejected_path in url:
+                        raise rejection
+                    if '/pulls?' in url:
+                        return json.dumps([{'head': {'sha': 'current'}}])
+                    return json.dumps({'check_runs': []})
+                with patch.dict(sys.modules, jwt=types.SimpleNamespace(encode=lambda *a, **k: 'secret-jwt')), \
+                        patch.object(o.time, 'time', return_value=self.now), patch.object(o, 'read', side_effect=read), \
+                        patch.object(o, 'REPOS', ('owner/repo',)), patch.object(o, 'log_counts', return_value=[]), \
+                        contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    observer = o.Observer()
+                    observer.poll(None, self.github, None)
+                    failed = observer.snapshot()[1]
+                    self.assertIn(b'ci_observer_scan_ok{scan="checks"} 0', failed)
+                    self.assertNotIn(b'ci_stuck_check_runs', failed)
+                    self.assertIsNone(self.github.token)
+                    self.assertEqual(self.github.expires, 0)
+                    self.assertEqual(len(calls), 1 if rejected_path == '/pulls?' else 2)
+                    self.assertFalse(any(url.endswith('/access_tokens') for url, _ in calls))
+                    observer.poll(None, self.github, None)
+                    recovered = observer.snapshot()[1]
+                    self.assertIn(b'ci_observer_scan_ok{scan="checks"} 1', recovered)
+                    self.assertIn(b'ci_stuck_check_runs 0', recovered)
+                    self.assertEqual(self.github.token, 'fresh-token')
+                    self.assertEqual(sum(url.endswith('/access_tokens') for url, _ in calls), 1)
+                    self.assertTrue(all(token == 'fresh-token' for url, token in calls[-2:]))
+                    self.assertEqual(stdout.getvalue() + stderr.getvalue(), '')
+                    self.assertNotIn(b'secret', failed + recovered)
+                    self.assertNotIn(b'token', failed + recovered)
+
+    def test_other_read_errors_fail_scan_without_invalidating_token(self):
+        errors = [o.HTTPError('https://api.github.com', code, 'secret-response', {}, None)
+                  for code in (403, 404, 429, 500)] + [TimeoutError('secret-response'), ValueError('secret-response')]
+        for error in errors:
+            if isinstance(error, o.HTTPError):
+                self.addCleanup(error.close)
+            with self.subTest(error=type(error).__name__, code=getattr(error, 'code', None)):
+                self.github.token, self.github.expires = 'cached-token', self.now + 3600
+                with patch.object(o.time, 'time', return_value=self.now), \
+                        patch.object(o, 'read', side_effect=error) as read, patch.object(o, 'log_counts', return_value=[]), \
+                        contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    observer = o.Observer()
+                    observer.poll(None, self.github, None)
+                    body = observer.snapshot()[1]
+                    self.assertIn(b'ci_observer_scan_ok{scan="checks"} 0', body)
+                    self.assertNotIn(b'ci_stuck_check_runs', body)
+                    self.assertEqual((self.github.token, self.github.expires), ('cached-token', self.now + 3600))
+                    read.assert_called_once()
+                    self.assertEqual(stdout.getvalue() + stderr.getvalue(), '')
+                    self.assertNotIn(b'secret', body)
+
     def test_http_post_and_bounds(self):
         from unittest.mock import MagicMock
         response = MagicMock()
@@ -181,6 +242,51 @@ class ObserverTest(unittest.TestCase):
             final['message'] = 'Failed'
             checks[0]['status'] = 'completed'
             self.assertEqual(o.stuck_checks(github, zuul), 0)
+
+    def test_post_merge_failure_is_the_mergers_fault(self):
+        latest = {}
+        paths = []
+        def zuul(path):
+            paths.append(path)
+            repo = 'owner/one' if 'project=owner%2Fone' in path else 'owner/two'
+            return [latest[repo]] if repo in latest else []
+        with patch.object(o, 'REPOS', ('owner/one', 'owner/two')):
+            # No finished post run yet (a repository without post jobs): nothing to blame.
+            self.assertEqual(o.merger_failures(zuul), [('owner/one', 0), ('owner/two', 0)])
+            for path in paths:
+                self.assertIn('/api/tenant/aid/buildsets?', path)
+                self.assertIn('pipeline=post', path)
+                self.assertIn('complete=true', path)
+                self.assertIn('limit=1', path)
+            for result in ('MERGE_CONFLICT', 'MERGE_FAILURE'):
+                latest['owner/one'] = {'result': result}
+                self.assertEqual(o.merger_failures(zuul), [('owner/one', 1), ('owner/two', 0)])
+            # The next post run that gets past the merger clears it, whatever its jobs did.
+            for result in ('SUCCESS', 'FAILURE', 'NO_JOBS', None):
+                latest['owner/one'] = {'result': result}
+                self.assertEqual(o.merger_failures(zuul), [('owner/one', 0), ('owner/two', 0)])
+            latest['owner/two'] = {'result': 'MERGE_CONFLICT'}
+            observer = o.Observer()
+            with patch.object(o, 'log_counts', return_value=[]), patch.object(o, 'stuck_checks', return_value=0):
+                observer.poll(None, None, zuul)
+            body = observer.snapshot()[1]
+            self.assertIn(b'ci_observer_scan_ok{scan="merger"} 1\n', body)
+            self.assertIn(b'ci_post_merge_failed{repo="owner/one"} 0\n', body)
+            self.assertIn(b'ci_post_merge_failed{repo="owner/two"} 1\n', body)
+
+    def test_unreadable_zuul_fails_merger_scan(self):
+        def zuul(path):
+            raise TimeoutError('secret-response')
+        observer = o.Observer()
+        with patch.object(o, 'log_counts', return_value=[]), patch.object(o, 'stuck_checks', return_value=0), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            observer.poll(None, None, zuul)
+        body = observer.snapshot()[1]
+        self.assertIn(b'ci_observer_scan_ok{scan="merger"} 0', body)
+        self.assertIn(b'ci_observer_scan_ok{scan="checks"} 1', body)
+        self.assertNotIn(b'ci_post_merge_failed', body)
+        self.assertNotIn(b'secret', body)
+        self.assertEqual(stdout.getvalue() + stderr.getvalue(), '')
 
     def test_pagination_and_scan_failure(self):
         calls = []

@@ -19,12 +19,26 @@ import { inert } from "../quarantine.mjs";
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 
 export const PLAN_JOB = "aid-gate-plan";
+// The jobs that build an image post would publish, each named once here: ci/image-candidate.mjs takes a candidate only
+// from the job that builds its image, and aid-zuul-config's trusted playbooks bind and find those jobs' candidates.
+export const imageJob = (app) => `aid-gate-image-${app}`;
+export const FARM_WORKER_JOB = "aid-gate-farm-worker";
+export const ZUUL_NODE_IMAGE_JOB = "aid-gate-zuul-node-image";
+// The install rehearsal's gate job (#2557): defined in the config project, kristofk/aid-zuul-config, final, since it
+// holds the rehearsal node's Tailscale key; this repository's project lists it in gate (zuul.d/project.yaml).
+export const REHEARSAL_JOB = "aid-gate-rehearsal";
 // The applications with an image check: each has a job of its own in gate, as each has its app workflow's image job.
 export const imageApps = (root = repository) => readdirSync(posix.join(root, "apps"), { withFileTypes: true })
   .filter((entry) => entry.isDirectory() && existsSync(posix.join(root, "apps", entry.name, "ci/check-image.sh")))
   .map(({ name }) => name).sort();
 
 // Every job of gate but the plan's, each with the plan's output that names it: ci.yml's jobs of the queue's run.
+// kristofk/aid-zuul-config's aid-gate-start-rehearsal lists them too, as soft dependencies, so a release's rehearsal runs last,
+// one release VM at a time beside a drained k3s node (#2695). Keep that list in step: a job new here joins it after it
+// merges, unless it does not vote (a failed dependency skips the rehearsal, soft or not, and a non-voting failure leaves
+// the gate passing without it; the plan runs no quarantine run in a release's gate instead, ci/affected.mjs outputs); a
+// job leaving here, or renamed, leaves it first, since Zuul looks up each name and an unknown one fails every gate run
+// with a configuration error.
 export function gateJobs(root = repository) {
   return [
     // ci.yml's `bazel`: the build and test of everything, then the architecture's actual-edge check.
@@ -32,15 +46,23 @@ export function gateJobs(root = repository) {
     { name: "aid-bazel-graph", when: "bazel" },
     { name: "aid-gate-ingress", when: "ingress" },
     // `images`: one job per application, as its matrix has one per application.
-    ...imageApps(root).map((app) => ({ name: `aid-gate-image-${app}`, when: "images", app })),
+    ...imageApps(root).map((app) => ({ name: imageJob(app), when: "images", app })),
     // `aid-images`, with the release folder they are built from (`release-folder`).
     { name: "aid-gate-aid-images", when: "aid_images" },
-    { name: "aid-gate-farm-worker", when: "farm_worker" },
+    { name: FARM_WORKER_JOB, when: "farm_worker" },
     // `zuul-node-image`, when Zuul's infrastructure check is planned.
-    { name: "aid-gate-zuul-node-image", when: "infra_checks", check: "zuul" },
+    { name: ZUUL_NODE_IMAGE_JOB, when: "infra_checks", check: "zuul" },
     ...infraChecks.map((check) => ({ name: `aid-gate-infra-${check}`, when: "infra_checks", check })),
-    // `staging`, with its own release folder.
+    // `staging`: a release's candidate, which aid-gate-aid-images kept (#2595), or a release folder of its own.
+    // Each release VM's start (#2695): defined in kristofk/aid-zuul-config, node-less, it starts the node's VM, leased,
+    // and waits until it answers SSH, since Zuul's setup reaches the node before the job's first playbook; outside a
+    // release the VMs hold no memory. Planned with the job it starts the VM for.
+    { name: "aid-gate-start-staging", when: "staging", config: true },
     { name: "aid-gate-staging", when: "staging" },
+    // The install rehearsal (#2557): a release's candidate installed over the previous release on a production-shaped
+    // host. Defined in kristofk/aid-zuul-config (final, with the rehearsal node's Tailscale key), listed here.
+    { name: "aid-gate-start-rehearsal", when: "rehearsal", config: true },
+    { name: REHEARSAL_JOB, when: "rehearsal", config: true },
     // The quarantine runs: they block nothing (`voting: false`), as on GitHub Actions.
     { name: "aid-gate-quarantine-swift", when: "quarantine_swift" },
     { name: "aid-gate-quarantine-node", when: "quarantine_node" },

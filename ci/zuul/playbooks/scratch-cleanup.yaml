@@ -1,4 +1,5 @@
-# Runs on failure/abort too, while Zuul still holds this image job's semaphore.
-- hosts: all
+# Runs on failure/abort too, while Zuul still holds this image job's semaphore. Not on a node Zuul already found
+# unreachable: it would only fail there after Zuul's SSH retries (#2856).
+- hosts: all:!zuul_unreachable
   roles:
     - scratch-cleanup

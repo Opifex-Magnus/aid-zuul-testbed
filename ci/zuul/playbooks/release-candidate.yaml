@@ -1,0 +1,17 @@
+# The pre-run of aid-gate-staging (zuul.d/jobs.yaml, #2595): Zuul's artifacts named aid-release-candidate, to the node,
+# where ci/zuul/gate.sh staging takes the release's candidate from them (ci/release-candidate.mjs stage). Only
+# kristofk/aid-zuul-config's trusted post-run of aid-gate-aid-images names one, bound to the tree Zuul prepared, and post
+# promotes the same record. This decides nothing: the script checks each against the job, this checkout's tree and
+# VERSION. Written with the build's logs, so the run shows what it was given.
+- hosts: all
+  tasks:
+    - name: The build's logs folder
+      ansible.builtin.file:
+        path: "{{ ansible_user_dir }}/zuul-output/logs"
+        state: directory
+        mode: "0755"
+    - name: The release candidate's artifacts, for the staging step
+      ansible.builtin.copy:
+        content: "{{ zuul.artifacts | default([]) | selectattr('name', 'equalto', 'aid-release-candidate') | list | to_json }}"
+        dest: "{{ ansible_user_dir }}/zuul-output/logs/release-candidate-artifacts.json"
+        mode: "0644"

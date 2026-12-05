@@ -293,6 +293,38 @@
       ]
     },
     {
+      "name": "build-farm/worker-dev-minipc",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "ci_component_errors_10m{namespace=\"build-farm\",component=\"worker-dev-minipc\"}",
+          "values": "6+0x45"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "29m",
+          "alertname": "CIComponentErrorRate",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "31m",
+          "alertname": "CIComponentErrorRate",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "namespace": "build-farm",
+                "component": "worker-dev-minipc"
+              },
+              "exp_annotations": {
+                "summary": "CI component logs more than five errors per ten minutes for thirty minutes"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "build-farm/usage",
       "interval": "1m",
       "input_series": [
@@ -409,6 +441,46 @@
               }
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "merger failing",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "ci_post_merge_failed{repo=\"kristofk/AIDepartment\"}",
+          "values": "0 0 1 1 0+0x5"
+        },
+        {
+          "series": "ci_post_merge_failed{repo=\"kristofk/aid-zuul-config\"}",
+          "values": "0+0x8"
+        }
+      ],
+      "alert_rule_test": [
+        {
+          "eval_time": "1m",
+          "alertname": "CIMergerFailing",
+          "exp_alerts": []
+        },
+        {
+          "eval_time": "2m",
+          "alertname": "CIMergerFailing",
+          "exp_alerts": [
+            {
+              "exp_labels": {
+                "repo": "kristofk/AIDepartment"
+              },
+              "exp_annotations": {
+                "summary": "Zuul post run failed to merge: the merger is broken; save the executor log before restarting it"
+              }
+            }
+          ]
+        },
+        {
+          "eval_time": "4m",
+          "alertname": "CIMergerFailing",
+          "exp_alerts": []
         }
       ]
     },
@@ -651,6 +723,84 @@
         {
           "expr": "ci:observer_healthy",
           "eval_time": "15m",
+          "exp_samples": [
+            {
+              "labels": "{__name__=\"ci:observer_healthy\"}",
+              "value": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "notification health lifecycle: merger failing",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "up{job=\"ci-observer\"}",
+          "values": "1+0x20"
+        },
+        {
+          "series": "ci_observer_scan_ok{scan=\"logs\"}",
+          "values": "1+0x20"
+        },
+        {
+          "series": "ci_observer_scan_ok{scan=\"checks\"}",
+          "values": "1+0x20"
+        },
+        {
+          "series": "ci_observer_scan_ok{scan=\"merger\"}",
+          "values": "1+0x20"
+        },
+        {
+          "series": "ci_post_merge_failed{repo=\"kristofk/AIDepartment\"}",
+          "values": "0+0x2 1+0x8 0+0x10"
+        }
+      ],
+      "promql_expr_test": [
+        {
+          "expr": "ci:observer_healthy",
+          "eval_time": "0m",
+          "exp_samples": [
+            {
+              "labels": "{__name__=\"ci:observer_healthy\"}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "ci:observer_healthy",
+          "eval_time": "2m",
+          "exp_samples": [
+            {
+              "labels": "{__name__=\"ci:observer_healthy\"}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "ci:observer_healthy",
+          "eval_time": "3m",
+          "exp_samples": [
+            {
+              "labels": "{__name__=\"ci:observer_healthy\"}",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "expr": "ci:observer_healthy",
+          "eval_time": "10m",
+          "exp_samples": [
+            {
+              "labels": "{__name__=\"ci:observer_healthy\"}",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "expr": "ci:observer_healthy",
+          "eval_time": "12m",
           "exp_samples": [
             {
               "labels": "{__name__=\"ci:observer_healthy\"}",

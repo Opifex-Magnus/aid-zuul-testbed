@@ -1,0 +1,9 @@
+{
+  "mode": "off",
+  "store": "/var/cache/bazel/repository-cache",
+  "filler": "http://filler.zuul-downloads.svc.cluster.local:8080",
+  "pull_request_pipelines": [
+    "check",
+    "gate"
+  ]
+}

@@ -1,0 +1,9 @@
+# The pre-run of aid-bazel and aid-script (zuul.d/jobs.yaml): where every Bazel of the job gets its downloads, from the
+# CI download store alone or, in a pull request's pipeline, through its filler (ci/downloads.py, #2555), and which
+# instance of the build farm it builds on, `dev` or, when `dev` fails a round trip, `dev/cold` (ci/farm-probe.mjs, #2626).
+- hosts: all
+  tasks:
+    - name: Bazel's downloads and build farm instance for this job
+      ansible.builtin.command:
+        argv: [python3, ci/downloads.py, prepare, --pipeline, "{{ zuul.pipeline }}", --farm-probe, "{{ zuul.build }}"]
+        chdir: "{{ zuul.project.src_dir }}"

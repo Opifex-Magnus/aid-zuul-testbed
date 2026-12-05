@@ -1,0 +1,10 @@
+{
+  "floorMiB": 3072,
+  "rampSeconds": 120,
+  "expectedMiB": {
+    "zuul-nodes": 2048,
+    "zuul-gate": 4096,
+    "zuul-gate-compute": 4096,
+    "zuul-post": 4096
+  }
+}

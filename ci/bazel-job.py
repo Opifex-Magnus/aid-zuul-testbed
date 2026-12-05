@@ -29,6 +29,18 @@ class LimitedWriter:
         self.stream.flush()
 
 
+def snapshot_memory(raw, phase, limit, cgroup=Path("/sys/fs/cgroup")):
+    """Capture counters without depending on a surviving Bazel server or another Bazel invocation."""
+    values = {}
+    for name in ("memory.events", "memory.events.local", "memory.current", "memory.peak", "memory.max"):
+        try:
+            with (cgroup / name).open("rb") as stream:
+                values[name] = stream.read(limit).decode("utf-8", errors="replace")
+        except OSError as error:
+            values[name] = {"unavailable": error.strerror}
+    (raw / f"memory-{phase}.json").write_text(json.dumps(values, indent=2))
+
+
 def collect(workspace, home, budget):
     total = budget["totalBytes"]
     reserve = budget["manifestBytes"]
@@ -76,7 +88,7 @@ def collect(workspace, home, budget):
         except BudgetExceeded:
             target.unlink(missing_ok=True)
             # Keep an explicitly marked, bounded tail/head of text logs, never invalid truncated XML/protobuf.
-            if source.name in ("test.log", "execution.json", "build-events.jsonl"):
+            if source.name in ("test.log", "execution.json", "build-events.jsonl", "jvm.out"):
                 amount = min(budget["previewBytes"], limit)
                 with source.open("rb") as inp:
                     head = inp.read(amount // 2)
@@ -93,6 +105,12 @@ def collect(workspace, home, budget):
                 record["omitted"] = "file budget"
         records.append(record)
 
+    # Server-death evidence has priority over a full tree of test logs and action traces.
+    raw = home / "zuul-bazel-diagnostics"
+    for name in ("memory-before.json", "memory-after.json", "jvm.out"):
+        source = raw / name
+        if source.is_file():
+            export(source, Path("diagnostics") / name)
     test_root = workspace / "bazel-testlogs"
     if test_root.is_dir():
         # Resolve the root output symlink, but never descend into runfiles, undeclared outputs or directory links.
@@ -133,12 +151,36 @@ def collect(workspace, home, budget):
     print(f"Bazel fetched reports: {used + len(encoded)} bytes + {summary_reserve} bytes reserved for flake summary / {total} byte budget", flush=True)
 
 
+def with_download_flags(argv, extra, settings):
+    """argv with extra before its `--` (or at its end) when the job has no download settings (ci/downloads.py, #2555).
+
+    A command-line --repository_cache would override the settings' repository cache, so the full graph's own flag for
+    a job without them is added only then.
+    """
+    if settings or not extra:
+        return argv
+    at = argv.index("--") if "--" in argv else len(argv)
+    return argv[:at] + extra + argv[at:]
+
+
+def download_settings():
+    result = subprocess.run([sys.executable, str(Path(__file__).with_name("downloads.py")), "rc"],
+                            check=True, capture_output=True, text=True)
+    return result.stdout.strip()
+
+
 if __name__ == "__main__":
     home = Path.home()
-    (home / "zuul-bazel-diagnostics").mkdir(parents=True, exist_ok=True)
+    raw = home / "zuul-bazel-diagnostics"
+    raw.mkdir(parents=True, exist_ok=True)
+    budget = json.loads(Path(__file__).with_name("bazel-log-budget.json").read_text())
+    snapshot_memory(raw, "before", budget["previewBytes"])
     result = 127
     try:
-        result = subprocess.run(sys.argv[1:], check=False).returncode
+        extra = json.loads(os.environ.get("BAZEL_FLAGS_WITHOUT_DOWNLOADS") or "[]")
+        argv = with_download_flags(sys.argv[1:], extra, download_settings() if extra else "")
+        result = subprocess.run(argv, check=False).returncode
     finally:
-        collect(Path.cwd(), home, json.loads(Path(__file__).with_name("bazel-log-budget.json").read_text()))
+        snapshot_memory(raw, "after", budget["previewBytes"])
+        collect(Path.cwd(), home, budget)
     sys.exit(result if result >= 0 else 128 - result)
